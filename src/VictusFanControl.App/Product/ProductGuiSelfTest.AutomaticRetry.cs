@@ -71,6 +71,6 @@ internal static partial class ProductGuiSelfTest
             }
             Console.WriteLine("Manual Automatic retry: PASS (same GUI/session, explicit click, clean release, fresh acquisitions, hot CPU refusal, draft preservation, late read confirmation, repeated interruptions and failure/suspend fences; zero hardware IO).");
         }
-        finally{Environment.ExitCode=exitCode;if(Directory.Exists(root))Directory.Delete(root,true);}
+        finally{Environment.ExitCode=exitCode;WaitOptionalDiagnostics();if(Directory.Exists(root))Directory.Delete(root,true);}
     }
 }
