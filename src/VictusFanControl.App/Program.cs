@@ -87,6 +87,8 @@ internal static class Program
         {ApplicationConfiguration.Initialize();ProductFunctionsInteractivePreview.Run();return;}
         if(args.SequenceEqual(new[]{"--shared-wmi-self-test"}))
         {Environment.ExitCode=WmiSharedGuardianSelfTest.RunAsync().GetAwaiter().GetResult();return;}
+        if(args.SequenceEqual(new[]{"--suspend-recovery-self-test"}))
+        {Environment.ExitCode=WmiSharedGuardianSelfTest.RunSuspendRecoveryAsync().GetAwaiter().GetResult();return;}
         if(args.SequenceEqual(new[]{"--reference-interface-self-test"}))
         {ApplicationConfiguration.Initialize();Environment.ExitCode=ProductGuiSelfTest.RunReferenceInterfaceChecks();return;}
         if(args.SequenceEqual(new[]{"--fan-retry-lifetime-ui-self-test"}))

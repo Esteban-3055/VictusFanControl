@@ -38,6 +38,9 @@ internal sealed partial class ProductForm : Form
     private bool _systemSuspended,_powerFenceFailure;
     private long _minimumRuntimePublication;
     private Task _lifecycleRelease = Task.CompletedTask;
+    private readonly ProductLifecycleReleaseRecovery _lateLifecycleRelease=new();
+    private Task? _lateLifecycleResume;
+    private long _lateLifecycleCheckAt;
     private int _pendingCommands;
     private readonly bool _requirePowerNotifications;
     internal Action? PowerRegistrationFixture { get; set; }
@@ -562,7 +565,8 @@ internal sealed partial class ProductForm : Form
         if(_closing||IsDisposed)return;
         ObserveExternalCoolingDiagnostics();
         RefreshAnimationSettings();
-        TryStartupAutomatic();TryAutomaticRecovery();TryAutomaticResumption();
+        TryLateLifecycleConfirmation();
+        if(_lifecycleRelease.IsCompletedSuccessfully){TryStartupAutomatic();TryAutomaticRecovery();TryAutomaticResumption();}
         // Only the visible offline simulator consumes virtual time. No catch-up
         // on returning from the tray, another page or the editor.
         if(Visible&&WindowState!=FormWindowState.Minimized&&!_canvas.Busy&&_canvas.Page==ProductPage.Curves&&_canvas.SimulationVisible&&_canvas.SimulationRunning)
@@ -767,12 +771,31 @@ internal sealed partial class ProductForm : Form
         _runtimeMailbox?.DiscardBefore(_minimumRuntimePublication);
     }
     private long _lastResumeBoundary=-1,_lastResumeTick;
+    private void TryLateLifecycleConfirmation()
+    {
+        var now=Environment.TickCount64;
+        if(_closing||_restarting||_displayOff||_systemSuspended||_powerFenceFailure||!_lifecycleRelease.IsFaulted||
+            _runtime is not IProductLifecycleReleaseRecovery||!_runtime.State.LifecycleReleaseConfirmationReady||
+            _lateLifecycleResume is{IsCompleted:false}||now<_lateLifecycleCheckAt)return;
+        _lateLifecycleCheckAt=now+10000;
+        _lateLifecycleResume=ObservePowerTaskAsync(ResumeAfterReleaseAsync());
+    }
     private static async Task ObservePowerTaskAsync(Task operation)
     {try{await operation;}catch(Exception error){AppLog.Write("Power lifecycle operation remains unresolved: "+error.GetType().Name);}}
     private async Task ResumeAfterReleaseAsync()
     {
         var runtime=_runtime;var boundary=_updateLifecycleBoundary;
-        try{await _lifecycleRelease;}catch(Exception error){AppLog.Write("Resume fenced by unresolved release: "+error.GetType().Name);return;}
+        var release=_lifecycleRelease;
+        try
+        {
+            await _lateLifecycleRelease.SettleAsync(release,()=>
+                runtime is IProductLifecycleReleaseRecovery recovery&&!_closing&&ReferenceEquals(runtime,_runtime)
+                    ?recovery.ConfirmLifecycleReleaseAsync(CancellationToken.None)
+                    :Task.FromException(new IOException("No se confirmó la limpieza de esta sesión.")));
+            if(release.IsFaulted&&ReferenceEquals(release,_lifecycleRelease)&&ReferenceEquals(runtime,_runtime))
+            {_lifecycleRelease=Task.CompletedTask;AppLog.Write("PRODUCT LIFECYCLE LATE RELEASE CONFIRMED: exact runtime cleanup; no native replay.");}
+        }
+        catch(Exception error){AppLog.Write("Resume fenced by unresolved release: "+error);return;}
         var now=Environment.TickCount64;
         if(_closing||_displayOff||_systemSuspended||_powerFenceFailure||!ReferenceEquals(runtime,_runtime)||boundary!=_updateLifecycleBoundary||
             _lastResumeBoundary==_updateLifecycleBoundary&&now-_lastResumeTick<10000)return;

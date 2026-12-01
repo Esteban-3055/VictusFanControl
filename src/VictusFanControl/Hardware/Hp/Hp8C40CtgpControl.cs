@@ -198,11 +198,15 @@ internal static class Hp8C40CtgpQualification
         try
         {
             var driver = new StringBuilder(96); var bios = new StringBuilder(96);
-            if (Native.nvmlSystemGetDriverVersion(driver, 96) != 0 || driver.ToString() != "621.01" ||
-                Native.nvmlDeviceGetHandleByIndex_v2(0, out var device) != 0 ||
-                Native.nvmlDeviceGetVbiosVersion(device, bios, 96) != 0 || !bios.ToString().Equals("95.07.2B.00.54", StringComparison.OrdinalIgnoreCase) ||
-                Native.nvmlDeviceGetPowerManagementLimitConstraints(device, out _, out var max) != 0 || max != 75000)
-                throw new InvalidOperationException("Driver, VBIOS o máximo de potencia fuera de la calificación cTGP.");
+            if(Native.nvmlSystemGetDriverVersion(driver,96)!=0)throw new InvalidOperationException("No se pudo comprobar el controlador NVIDIA para cTGP.");
+            if(driver.ToString()!="621.01")throw new InvalidOperationException($"cTGP no activado: controlador NVIDIA {driver}; versión calificada 621.01.");
+            if(Native.nvmlDeviceGetHandleByIndex_v2(0,out var device)!=0)throw new InvalidOperationException("No se pudo identificar la GPU para cTGP.");
+            if(Native.nvmlDeviceGetVbiosVersion(device,bios,96)!=0)throw new InvalidOperationException("No se pudo comprobar la VBIOS para cTGP.");
+            if(!bios.ToString().Equals("95.07.2B.00.54",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"cTGP no activado: VBIOS {bios}; versión calificada 95.07.2B.00.54.");
+            if(Native.nvmlDeviceGetPowerManagementLimitConstraints(device,out _,out var max)!=0)
+                throw new InvalidOperationException("No se pudo comprobar el máximo de potencia para cTGP.");
+            if(max!=75000)throw new InvalidOperationException($"cTGP no activado: máximo de potencia {max} mW; valor calificado 75000 mW.");
         }
         finally { Native.nvmlShutdown(); }
     }

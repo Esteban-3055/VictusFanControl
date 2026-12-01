@@ -73,6 +73,7 @@ internal static partial class ProductGuiSelfTest
                 Directory.CreateDirectory("logs/product-gui-self-test");sensorPanel.Save("logs/product-gui-self-test/sensors-removed.png");
             }
             ProductAutomaticActivationSelfTest.Run(Require);
+            TestLateLifecycleRecovery(Require);
             var runtime=new RecordingRuntime();using var form=new ProductForm("fixture://modules",fixture:runtime,fixtureProfiles:new ProductProfiles());
             form.ClientSize=new(1672,941);form.Show();Application.DoEvents();var canvas=form.Canvas;canvas.Dock=DockStyle.None;canvas.Size=new(1672,941);
             Require(runtime.Commands==0,"Startup acquired authority.");
@@ -878,7 +879,7 @@ internal static partial class ProductGuiSelfTest
         }
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
-    internal sealed class RecordingRuntime:IProductRuntime,IProductRecoveryHandoff,IProductLateReadDrain
+    internal sealed class RecordingRuntime:IProductRuntime,IProductRecoveryHandoff,IProductLateReadDrain,IProductLifecycleReleaseRecovery
     {
         internal ProductPowerProfile? LastCurveSource;
         internal UnifiedFanDemand? LastCurve;
@@ -924,6 +925,9 @@ internal static partial class ProductGuiSelfTest
         public Task ReleasePerformanceAsync(){Commands++;return CommandFailure is null?Task.CompletedTask:Task.FromException(new IOException(CommandFailure));}
         public void FenceLifecycle(string r){Interlocked.Increment(ref Fences);if(FenceFailure is not null)throw new IOException(FenceFailure);}
         public Task ReleaseForLifecycleAsync(string r){Interlocked.Increment(ref Releases);return ReleaseGate?.Task??(ReleaseFailure is null?Task.CompletedTask:Task.FromException(new IOException(ReleaseFailure)));}
+        internal TaskCompletionSource? LateReleaseProof;
+        internal int LateReleaseConfirmations;
+        public Task ConfirmLifecycleReleaseAsync(CancellationToken token){Interlocked.Increment(ref LateReleaseConfirmations);return LateReleaseProof?.Task??Task.FromException(new IOException("Fixture cleanup remains unconfirmed."));}
         public void ResumeTelemetry(string r){Resumes++;}
         public async ValueTask DisposeAsync(){Interlocked.Increment(ref Disposals);if(DisposeFixture is not null)await DisposeFixture();if(DisposeGate is not null)await DisposeGate.Task;if(DisposeFailure is not null)throw new IOException(DisposeFailure);}
     }

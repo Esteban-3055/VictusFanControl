@@ -18,6 +18,7 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
     private Guid _fanSession=Guid.NewGuid();
     private bool _fanSessionEntered,_fanDomainReleased;
     private FanWmiReleaseEvidence? _completedRelease;
+    private WmiFanDomainReply? _confirmedFanRelease;
     private readonly object _releaseCompletionSync=new();
     internal bool HasChild=>_child is not null;
     internal bool ChildExited=>_child?.HasExited==true;
@@ -194,7 +195,7 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
         foreach (var arg in new[] { _fixture ? "--fan-wmi-fixture-session" : "--fan-wmi-session",
             "--session-dir", SessionDirectory, "--owner-pid", _ownerPid.ToString(), "--owner-start", _ownerStart.ToString() })
             start.ArgumentList.Add(arg);
-        _fanSessionEntered=false;_fanDomainReleased=false;_completedRelease=null;
+        _fanSessionEntered=false;_fanDomainReleased=false;_completedRelease=null;_confirmedFanRelease=null;
         _child = Process.Start(start) ?? throw new IOException("Could not start WMI fan guardian.");
         _child.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppLog.Write("WMI fan guardian: " + e.Data); };
         _child.OutputDataReceived += (_, e) => { if (e.Data is not null) AppLog.Write("WMI fan guardian: " + e.Data); };
@@ -237,7 +238,7 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
         if (level < Hp8C40TargetProfile.MinimumValidatedFanLevel || level > (_productUpperRange ? Hp8C40ProductFanTargets.MaximumLogicalLevel : Hp8C40TargetProfile.MaximumPhysicallyQualifiedFanLevel))
             throw new ArgumentOutOfRangeException(nameof(level));
         EnsureAlive();
-        _fanSessionEntered=true;_fanDomainReleased=false;
+        _fanSessionEntered=true;_fanDomainReleased=false;_confirmedFanRelease=null;
         var target = _productUpperRange ? Hp8C40ProductFanTargets.FromLogical(level) : (Cpu:level,Gpu:level);
         WmiFanExperiment.WriteJson(Path.Combine(SessionDirectory, "write-intent.json"), new
         { OwnerPid = _ownerPid, OwnerStartUtcTicks = _ownerStart,FanSession=_fanSession, Level = level, CpuLevel = target.Cpu, GpuLevel = target.Gpu, UpperRangePreview = _productUpperRange, Utc = DateTimeOffset.UtcNow });
@@ -245,7 +246,7 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
     }
     public void BeginFanSession()
     {
-        EnsureAlive();_fanSession=Guid.NewGuid();_fanSessionEntered=true;_fanDomainReleased=false;
+        EnsureAlive();_fanSession=Guid.NewGuid();_fanSessionEntered=true;_fanDomainReleased=false;_confirmedFanRelease=null;
         if(!_fixture)WmiFanExperimentBoundary.BeginFanSession();
     }
     internal async Task<FanWmiReleaseEvidence> ReleaseFanDomainAsync(CancellationToken token)
@@ -273,16 +274,11 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
                 var reply=CtgpPublication.TryRead<WmiFanDomainReply>(Path.Combine(directory,"fan-domain-reply.json"));
                 if(reply?.Id==command.Id)
                 {
-                    var child=_child!;var now=DateTimeOffset.UtcNow;
-                    if(reply.SchemaVersion!=1||reply.FanSession!=command.FanSession||reply.OwnerPid!=_ownerPid||reply.OwnerStartUtcTicks!=_ownerStart||
-                        reply.GuardianPid!=child.Id||reply.GuardianStartUtcTicks!=child.StartTime.ToUniversalTime().Ticks||reply.TargetProfileId!=Hp8C40TargetProfile.Instance.Id||
-                        !string.Equals(reply.SessionDirectory,directory,StringComparison.OrdinalIgnoreCase)||!reply.FanReleased||!reply.NativeComplete||
-                        now<reply.Utc||now-reply.Utc>TimeSpan.FromSeconds(5)||hadIntent&&(!reply.ReleaseRequestAccepted||!reply.LegacyDefaultRequestAccepted)||
-                        File.Exists(Path.Combine(directory,"write-intent.json"))||File.Exists(Path.Combine(directory,"native-uncertain.signal"))||
-                        reply.Ctgp.Failure is not null||!reply.Ctgp.FreshAt(now))
+                    var child=_child!;
+                    if(!FanReplyMatches(reply,command.Id,child,directory,hadIntent,requireFresh:true))
                         throw new IOException("El recibo de ventiladores no acredita esta sesión compartida.");
                     if(!_fixture)WmiFanExperimentBoundary.CompleteFanRelease();
-                    _fanDomainReleased=true;
+                    _fanDomainReleased=true;_confirmedFanRelease=reply;
                     return new(reply.ReleaseRequestAccepted,reply.LegacyDefaultRequestAccepted,false,false,
                         Path.Combine(directory,"fan-domain-reply.json"),"FAN_DOMAIN_RELEASED"){FanDomainReleased=true};
                 }
@@ -296,6 +292,42 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
             throw;
         }
         finally{_ctgpCommands.Release();}
+    }
+
+    internal bool FanReplyMatches(WmiFanDomainReply reply,Guid commandId,Process child,string directory,bool hadIntent,bool requireFresh)
+    {
+        var now=DateTimeOffset.UtcNow;
+        // A refused, unowned cTGP selection is diagnostic evidence, not fan ownership.
+        // Owned/active failures still require shared-resource recovery.
+        var policySafe=reply.Ctgp is{} policy&&(policy.Failure is null||!policy.Active&&!policy.Managed&&policy.State=="RecoveryRequired");
+        return policySafe&&reply.SchemaVersion==1&&reply.Id==commandId&&reply.FanSession==_fanSession&&reply.OwnerPid==_ownerPid&&reply.OwnerStartUtcTicks==_ownerStart&&
+            reply.GuardianPid==child.Id&&reply.GuardianStartUtcTicks==child.StartTime.ToUniversalTime().Ticks&&reply.TargetProfileId==Hp8C40TargetProfile.Instance.Id&&
+            string.Equals(reply.SessionDirectory,directory,StringComparison.OrdinalIgnoreCase)&&reply.FanReleased&&reply.NativeComplete&&now>=reply.Utc&&
+            (!requireFresh||now-reply.Utc<=TimeSpan.FromSeconds(5)&&reply.Ctgp.FreshAt(now))&&
+            (!hadIntent||reply.ReleaseRequestAccepted&&reply.LegacyDefaultRequestAccepted)&&
+            !new[]{"write-intent.json","native-inflight.json","native-uncertain.signal"}.Any(name=>File.Exists(Path.Combine(directory,name)));
+    }
+
+    internal async Task<FanWmiReleaseEvidence> WaitForCompletedReleaseAsync(CancellationToken token)
+    {
+        Task completion;Process child;string reportPath;
+        lock(_releaseCompletionSync)
+        {
+            token.ThrowIfCancellationRequested();
+            if(_child is null&&_completedRelease is not null)return ReadCompletedRelease();
+            child=_child??throw new IOException("No hay un supervisor exacto cuyo cierre se pueda confirmar.");
+            if(!child.HasExited&&!File.Exists(Path.Combine(SessionDirectory,"stop.signal")))
+                throw new IOException("El cierre del supervisor no fue solicitado; se mantiene el bloqueo.");
+            reportPath=ReportPath;completion=child.WaitForExitAsync(token);
+        }
+        // Observation only: never signal stop or replay a native release here.
+        await completion.ConfigureAwait(false);
+        lock(_releaseCompletionSync)
+        {
+            if(_child is null&&_completedRelease is{} cached&&string.Equals(cached.ReportPath,reportPath,StringComparison.OrdinalIgnoreCase))return ReadCompletedRelease();
+            if(!ReferenceEquals(child,_child)||!string.Equals(ReportPath,reportPath,StringComparison.OrdinalIgnoreCase))throw new IOException("La sesión cambió durante la confirmación tardía.");
+            return CompleteRelease(SessionDirectory,ReportPath,LeasePath);
+        }
     }
 
     public async Task<FanWmiReleaseEvidence> ReleaseAsync(CancellationToken token)
@@ -392,15 +424,20 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
                     File.Exists(releasedLeasePath))
                     throw new IOException("WMI release report failed identity/completion checks; review retained lease.");
 
+                var fanProof=_confirmedFanRelease??CtgpPublication.TryRead<WmiFanDomainReply>(Path.Combine(releasedDirectory,"fan-domain-reply.json"));
+                var command=CtgpPublication.TryRead<WmiFanDomainCommand>(Path.Combine(releasedDirectory,"fan-domain-command.json"));
+                var scoped=fanProof is not null&&command is not null&&command.OwnerPid==_ownerPid&&command.OwnerStartUtcTicks==_ownerStart&&command.FanSession==_fanSession&&
+                    FanReplyMatches(fanProof,command.Id,child,releasedDirectory,hadIntent:true,requireFresh:false);
+                var finalCtgp=r.GetProperty("SupervisionCtgp").ValueKind==JsonValueKind.Null?null:r.GetProperty("SupervisionCtgp").Deserialize<CtgpStatus>();
+                if(finalCtgp is null&&r.TryGetProperty("Ctgp",out var policy)&&policy.ValueKind!=JsonValueKind.Null&&policy.Deserialize<CtgpStatus>() is{Failure:not null} refused)finalCtgp=refused;
                 return new FanWmiReleaseEvidence(
-                    r.GetProperty("ReleaseRequestAccepted").GetBoolean(),
-                    r.GetProperty("LegacyDefaultRequestAccepted").GetBoolean(),
+                    r.GetProperty("ReleaseRequestAccepted").GetBoolean()||scoped,
+                    r.GetProperty("LegacyDefaultRequestAccepted").GetBoolean()||scoped,
                     r.GetProperty("GuardianLeaseRetired").GetBoolean(),
                     false,
                     releasedReportPath,
                     r.GetProperty("ExitReason").GetString()!)
-                { SupervisionCtgp = r.GetProperty("SupervisionCtgp").ValueKind == JsonValueKind.Null ? null :
-                    r.GetProperty("SupervisionCtgp").Deserialize<CtgpStatus>() };
+                { SupervisionCtgp=finalCtgp };
             }
             catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
             { throw new IOException("WMI release report is malformed; completion remains unconfirmed.", ex); }

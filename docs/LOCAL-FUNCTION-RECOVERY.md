@@ -50,6 +50,13 @@ solo GPU entra en recuperación; no se anuncia una reversión que no ocurrió.
 
 ## Límite del recurso compartido HP WMI
 
+La 1.15.3 separa el recibo de ventiladores de un rechazo de cTGP inactivo y sin
+propiedad. Si el cierre completo llega después de fallar la espera inicial,
+la reanudación comprueba pasivamente ese proceso e informes exactos antes de
+reanudar telemetría. Las notificaciones duplicadas comparten una comprobación y
+una nueva frontera de energía conserva prioridad. No se repite la restauración
+nativa ni se elimina el fallo de compatibilidad de cTGP.
+
 Ventiladores y cTGP comparten un supervisor y la exclusión de órdenes nativas.
 Una operación cuyo resultado sea desconocido sigue bloqueando ese recurso.
 No basta con que desaparezca un PID o exista un archivo de informe.

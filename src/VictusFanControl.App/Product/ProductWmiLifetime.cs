@@ -61,6 +61,7 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
             // A queued retry must not become a new user request. An explicit
             // selection invalidates earlier work before waiting for this queue.
             if(generation!=Volatile.Read(ref _ctgpRequestGeneration)){DeferStaleRetry();return;}
+            eligible&=!_systemBlocked;
             if(changeIntent&&_retry.State.Pending&&wanted&&eligible)
             {_ctgpWanted=wanted;_ctgpEligible=eligible;return;}
             if(!changeIntent&&(!_ctgpWanted||!_ctgpEligible||_ctgpFaulted||_systemBlocked)){DeferStaleRetry();return;}
@@ -78,7 +79,8 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
             eligible&=!_systemBlocked;_ctgpEligible=eligible;
             _ctgpDispatchAttempted=true;
             await Client.SetCtgpAsync(wanted&&eligible,token).ConfigureAwait(false);
-            Failure=null;if(!wanted){_ctgpFaulted=false;_ctgpDispatchAttempted=false;}
+            if(!wanted){_ctgpFaulted=false;_ctgpDispatchAttempted=false;Failure=null;}
+            else if(!_ctgpFaulted)Failure=null;
             if(wanted&&eligible)_retry.Succeeded(RecoveryClock());
         }
         catch(CtgpActivationDeferredException){Failure=null;if(_retry.State.Pending)_retry.Failed("WMI ocupado; activación aplazada.",RecoveryClock());}
@@ -86,7 +88,7 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
         { _ctgpEligible=false;Failure=null;throw; }
         catch(Exception error)
         {
-            if(entered){_ctgpFaulted=true;Failure=error.Message;}throw;
+            if(entered){_ctgpFaulted|=wanted&&eligible||Client.Ctgp?.RequiresManualRecovery==true;Failure=error.Message;}throw;
         }
         finally{if(entered)_commands.Release();Interlocked.Decrement(ref _ctgpPendingCommands);Notify();}
     }
@@ -147,13 +149,29 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
             _observedRelease=evidence;
             failed??=evidence.SupervisionCtgp;
             _ctgpDispatchAttempted=false;_ctgpEligible=false;
-            _ctgpFaulted=failed?.RequiresManualRecovery==true;
-            Failure=failed?.Failure;
+            _ctgpFaulted=failed?.AllowsAutomaticRetry==true?false:_ctgpFaulted||failed?.RequiresManualRecovery==true;
+            Failure=failed?.Failure??(_ctgpFaulted?Failure:null);
             if(_ctgpWanted&&failed?.AllowsAutomaticRetry==true)
                 _retry.ConfirmedFailure(failed.Failure??"cTGP espera una nueva observación.",RecoveryClock());
             else _retry.Cancel();
         }
         finally{_commands.Release();}
+    }
+    internal async Task ConfirmLifecycleReleaseAsync(CancellationToken token)
+    {
+        await _commands.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var failed=Client.Ctgp;
+            var evidence=await Client.WaitForCompletedReleaseAsync(token).ConfigureAwait(false);
+            failed??=evidence.SupervisionCtgp;
+            _observedRelease=evidence;_ctgpDispatchAttempted=false;_ctgpEligible=false;
+            _ctgpFaulted=failed?.AllowsAutomaticRetry==true?false:_ctgpFaulted||failed?.RequiresManualRecovery==true;
+            Failure=failed?.Failure??(_ctgpFaulted?Failure:null);
+            if(_ctgpWanted&&failed?.AllowsAutomaticRetry==true)_retry.ConfirmedFailure(failed.Failure!,RecoveryClock());
+            else _retry.Cancel();
+        }
+        finally{_commands.Release();Notify();}
     }
     private void Notify()
     {var observers=Changed;if(observers is not null)foreach(Action observer in observers.GetInvocationList())try{observer();}catch(Exception e){AppLog.Write("WMI presentation observer failed: "+e.GetType().Name);}}

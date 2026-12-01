@@ -46,6 +46,7 @@ internal sealed record ProductRuntimeState
     internal bool CanApplyPerformance { get; init; }
     internal bool CanReleasePerformance {get;init;}
     internal bool PerformanceLifecycleBlocked {get;init;}
+    internal bool LifecycleReleaseConfirmationReady {get;init;}
     internal bool PerformanceActive { get; init; }
     internal bool PerformanceProcessPresent { get; init; }
     internal bool PerformanceSessionConfirmed {get;init;}
@@ -128,8 +129,13 @@ internal interface IProductRecoveryHandoff
     void CompleteRecovery(Guid session);
 }
 
+internal interface IProductLifecycleReleaseRecovery
+{
+    Task ConfirmLifecycleReleaseAsync(CancellationToken token);
+}
+
 /// <summary>Presentation adapter. Owns no raw hardware commands; uses the existing controllers and IPC.</summary>
-internal sealed partial class ProductRuntime : IProductRuntime, IProductRecoveryHandoff, IProductLateReadDrain, IProductFanRetry
+internal sealed partial class ProductRuntime : IProductRuntime, IProductRecoveryHandoff, IProductLateReadDrain, IProductFanRetry, IProductLifecycleReleaseRecovery
 {
     private readonly ProductAutomaticReview? _automaticReview;
     private readonly ProductAutomaticReview _automaticGuard;
@@ -1249,6 +1255,19 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         }
         Publish(reason);
     }
+    public async Task ConfirmLifecycleReleaseAsync(CancellationToken token)
+    {
+        if(_closing||!_performanceLifecycleBlocked||_wmiLifetime is null)
+            throw new IOException("No hay una liberación WMI de suspensión verificable para este controlador.");
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token,_lifetime.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        // The exact terminated guardian/report must prove cleanup FIRST. The
+        // backend then consumes its cached proof, never another native release.
+        await _wmiLifetime.ConfirmLifecycleReleaseAsync(deadline.Token);
+        await _fans.BlockCustomAdmissionAndRestoreAsync("Liberación tardía de suspensión confirmada",DateTimeOffset.UtcNow,deadline.Token);
+        await _controller.ReleaseToFirmwareAsync("Liberación tardía de suspensión confirmada",deadline.Token);
+        Publish("Liberación de suspensión confirmada; esperando revalidación de telemetría.");
+    }
     private async Task ResetInterruptedFanAsync(string reason)
     {
         _automaticActivation.Cancel();
@@ -1351,6 +1370,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
                 PerformanceSessionConfirmed=_performance.LimitsActive&&_performance.LastStatus is{} confirmed&&confirmed.Configuration==_performance.AppliedConfiguration&&confirmed.PowerSource==source&&
                     PerformanceRetainedSession.MatchesJournals(confirmed,new(confirmed.CpuSession,confirmed.GpuSession)),
                 PerformanceUpdating = _performanceUpdating,
+                LifecycleReleaseConfirmationReady=_performanceLifecycleBlocked&&_fanGuardian?.HasCompletedRelease==true,
                 PlatformRetention = null,
                 CpuState = p?.CpuState ?? (_performance.HasProcess || recovery?.Pending==true ? "Recovering" : "Disabled"), GpuState = p?.GpuState ?? (_performance.HasProcess || recovery?.Pending==true ? "Recovering" : "Disabled"),
                 CtgpState = _wmiLifetime?.RecoveryState.Pending==true?"Recovering":_wmiLifetime is null&&_functionRequests.Ctgp?"Unsupported":CtgpPresentationState(_ctgpFaulted,_wmi?.ReleaseEvidence?.GuardianLeaseRetired==true,_controller.Mode,_ctgpRequested,source,ctgp,
