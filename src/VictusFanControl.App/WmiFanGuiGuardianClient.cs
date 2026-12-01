@@ -130,6 +130,8 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
                     if (reply?.Id == command.Id)
                     {
                         var status = reply.Status;
+                        if(enabled&&status is{State:"RecoveryRequired",Active:false,Managed:false,FailureKind:"QualificationRefused",Failure:not null}&&status.FreshAt(DateTimeOffset.UtcNow))
+                            throw new CtgpQualificationRejectedException(status.Failure);
                         if(enabled&&status is{State:"Waiting",Managed:false,Active:false,Failure:null}&&status.FreshAt(DateTimeOffset.UtcNow))
                             throw new CtgpActivationDeferredException(status.WaitingReason??"cTGP espera acceso WMI.");
                         if (status is null || !status.ConfirmsSelection(enabled, DateTimeOffset.UtcNow))

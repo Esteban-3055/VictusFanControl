@@ -193,7 +193,11 @@ internal static class WmiFanGuiGuardianHost
                             ctgp.Fail(ex,"Apply"); PublishCtgp();
                             // A refused qualification has not acquired cTGP. Only
                             // owned or uncertain native work closes the shared resource.
-                            if(ctgp.NeedsRestore||File.Exists(Path.Combine(directory,"native-inflight.json"))||
+                            // Qualification ran before any cTGP HP request. An RPM
+                            // read in the parent may still hold its own marker;
+                            // it must finish normally, not become a cTGP failure.
+                            // Uncertain completion still fences the shared resource.
+                            if(ctgp.NeedsRestore||ex is not CtgpQualificationRejectedException&&File.Exists(Path.Combine(directory,"native-inflight.json"))||
                                 File.Exists(Path.Combine(directory,"native-uncertain.signal")))throw;
                         }
                         WmiFanExperiment.WriteJson(Path.Combine(directory, "ctgp-reply.json"), new CtgpReply(command.Id, ctgp.Status));

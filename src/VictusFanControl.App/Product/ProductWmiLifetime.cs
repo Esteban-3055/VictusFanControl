@@ -67,7 +67,12 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
             if(!changeIntent&&(!_ctgpWanted||!_ctgpEligible||_ctgpFaulted||_systemBlocked)){DeferStaleRetry();return;}
             eligible&=!_systemBlocked;
             if(changeIntent){_ctgpWanted=wanted;_ctgpEligible=eligible;}
-            if(_ctgpFaulted&&wanted&&eligible)throw new IOException(Failure??"cTGP requiere recuperación antes de reactivarse.");
+            if(_ctgpFaulted&&wanted&&eligible)
+            {
+                if(Client.Ctgp is{State:"RecoveryRequired",Active:false,Managed:false,FailureKind:"QualificationRefused",Failure:not null} refusal)
+                    throw new CtgpQualificationRejectedException(refusal.Failure);
+                throw new IOException(Failure??"cTGP requiere recuperación antes de reactivarse.");
+            }
             if(Client.HasCompletedRelease&&wanted&&eligible&&CanRestartAfterFailure?.Invoke()==false)
             {_retry.Failed("Esperando la retirada confirmada del control de ventiladores.",RecoveryClock());return;}
             if(!wanted){_retry.Cancel();if(Client.HasCompletedRelease)_ctgpFaulted=false;}

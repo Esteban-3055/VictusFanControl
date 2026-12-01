@@ -28,7 +28,8 @@ internal static partial class ProductRuntimePerformanceSelfTest
         internal string? Report;
         internal string? FixtureEntryOverride;
         private static PerformanceRecoveryPreview Inventory()=>new(false,"Isolated repair inventory.");
-        internal RepairFixture(ProductProfiles p,bool wmi=false)
+        internal RepairFixture(ProductProfiles p,bool wmi=false):this(p,wmi,null){}
+        internal RepairFixture(ProductProfiles p,bool wmi,WmiFanGuiGuardianClient? wmiClient)
         {
             Client=new("fixture://repairs",start=>
             {
@@ -38,7 +39,7 @@ internal static partial class ProductRuntimePerformanceSelfTest
                 start.ArgumentList[0]=FixtureEntryOverride??"--gui-fixture-session";
                 Report=start.ArgumentList[start.ArgumentList.IndexOf("--report")+1];return Process.Start(start);
             },Inventory);
-            if(wmi){Raw=new(fixture:true);Shared=new(Raw,Source);}
+            if(wmi){Raw=wmiClient??new(fixture:true);Shared=new(Raw,Source);}
             Create(p);
         }
         private void Create(ProductProfiles p,ProductRuntime? previous=null)

@@ -15,6 +15,8 @@ internal sealed class CtgpObservationDeferredException(WmiNativeSlotBusyExceptio
 internal sealed class CtgpObservationUnavailableException(CtgpObservationDeferredException inner)
     : TimeoutException("cTGP: venció la confirmación mientras esperaba acceso WMI.", inner);
 internal sealed class CtgpActivationDeferredException(string reason) : IOException(reason);
+// Raised only before cTGP sends any HP policy request or acquires ownership.
+internal sealed class CtgpQualificationRejectedException(string reason,Exception? inner=null) : InvalidOperationException(reason,inner);
 internal sealed class CtgpObservationReadException(Exception inner)
     : IOException("cTGP: falló la consulta de política HP ("+inner.GetType().Name+", 0x"+unchecked((uint)inner.HResult).ToString("X8")+"). "+inner.Message,inner);
 internal sealed class CtgpExternalPolicyChangedException()
@@ -70,7 +72,8 @@ internal sealed class Hp8C40CtgpControl
         if (_owned) { Observe(); return; }
         if (!_qualified)
         {
-            _qualify();
+            try { _qualify(); }
+            catch(Exception error) when(error is not WmiNativeSlotBusyException) { throw new CtgpQualificationRejectedException(error.Message,error); }
             _qualified = true;
         }
         var adapter = Send(0x28, [0, 0, 0, 0], 128);
@@ -126,7 +129,7 @@ internal sealed class Hp8C40CtgpControl
         var message=string.IsNullOrWhiteSpace(error.Message)?original.GetType().Name+" (0x"+unchecked((uint)original.HResult).ToString("X8")+")":error.Message;
         var detail=error.ToString();if(detail.Length>12000)detail=detail[..12000];
         Status=new("RecoveryRequired",false,_owned,message,DateTimeOffset.UtcNow)
-        {FailureKind=error switch{CtgpObservationUnavailableException=>"ObservationAdmissionTimeout",CtgpObservationReadException=>"ObservationReadFailure",CtgpExternalPolicyChangedException=>"ExternalPolicyChanged",_=>null},
+        {FailureKind=error switch{CtgpQualificationRejectedException=>"QualificationRefused",CtgpObservationUnavailableException=>"ObservationAdmissionTimeout",CtgpObservationReadException=>"ObservationReadFailure",CtgpExternalPolicyChangedException=>"ExternalPolicyChanged",_=>null},
             Diagnostic=new(original.GetType().FullName??original.GetType().Name,original.HResult,operation,detail,original.InnerException?.GetType().FullName)};
     }
     internal void DeferActivation(WmiNativeSlotBusyException error)
@@ -199,16 +202,22 @@ internal static class Hp8C40CtgpQualification
         {
             var driver = new StringBuilder(96); var bios = new StringBuilder(96);
             if(Native.nvmlSystemGetDriverVersion(driver,96)!=0)throw new InvalidOperationException("No se pudo comprobar el controlador NVIDIA para cTGP.");
-            if(driver.ToString()!="621.01")throw new InvalidOperationException($"cTGP no activado: controlador NVIDIA {driver}; versión calificada 621.01.");
             if(Native.nvmlDeviceGetHandleByIndex_v2(0,out var device)!=0)throw new InvalidOperationException("No se pudo identificar la GPU para cTGP.");
             if(Native.nvmlDeviceGetVbiosVersion(device,bios,96)!=0)throw new InvalidOperationException("No se pudo comprobar la VBIOS para cTGP.");
-            if(!bios.ToString().Equals("95.07.2B.00.54",StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"cTGP no activado: VBIOS {bios}; versión calificada 95.07.2B.00.54.");
             if(Native.nvmlDeviceGetPowerManagementLimitConstraints(device,out _,out var max)!=0)
                 throw new InvalidOperationException("No se pudo comprobar el máximo de potencia para cTGP.");
-            if(max!=75000)throw new InvalidOperationException($"cTGP no activado: máximo de potencia {max} mW; valor calificado 75000 mW.");
+            VerifyNvmlIdentity(driver.ToString(),bios.ToString(),max);
         }
         finally { Native.nvmlShutdown(); }
+    }
+    internal static void VerifyNvmlIdentity(string driver,string vbios,uint maximumMilliwatts)
+    {
+        // The user explicitly allows driver updates. Preserve API availability,
+        // exact VBIOS and hardware power identity without a driver allowlist.
+        if(string.IsNullOrWhiteSpace(driver))throw new InvalidOperationException("No se pudo identificar el controlador NVIDIA para cTGP.");
+        if(!vbios.Equals("95.07.2B.00.54",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"cTGP no activado: VBIOS {vbios}; versión calificada 95.07.2B.00.54.");
+        if(maximumMilliwatts!=75000)throw new InvalidOperationException($"cTGP no activado: máximo de potencia {maximumMilliwatts} mW; valor calificado 75000 mW.");
     }
     private static class Native
     {

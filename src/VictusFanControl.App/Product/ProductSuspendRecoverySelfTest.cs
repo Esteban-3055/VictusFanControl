@@ -14,14 +14,28 @@ internal static partial class WmiSharedGuardianSelfTest
         try
         {
             await LifecycleTaskSettlementAsync();
+            DriverUpdateQualification();
             await RefusedCtgpFanReceiptAsync();
+            await RefusedCtgpFanReceiptAsync(concurrentRead:true);
             foreach(var scenario in new[]{"valid","foreign-command","native-uncertain"})await ClosedScopedReceiptAsync(scenario);
             await WaitForNativeCompletionAsync();
             await ProductRuntimePerformanceSelfTest.RunSuspendRuntimeChecksAsync();
+            await ProductRuntimePerformanceSelfTest.RunQualificationRuntimeChecksAsync();
             Console.WriteLine("PASS suspension recovery: refused unowned cTGP, exact scoped/final evidence, pending native drain, coalesced late confirmation, fresh resume, no desktop or hardware control.");
             return 0;
         }
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
+    }
+    private static void DriverUpdateQualification()
+    {
+        foreach(var version in new[]{"621.01","621.40","621.47","999.99"})
+            Hp8C40CtgpQualification.VerifyNvmlIdentity(version,"95.07.2B.00.54",75000);
+        foreach(var identity in new[]{("","95.07.2B.00.54",75000u),("621.47","OTHER",75000u),("621.47","95.07.2B.00.54",120000u)})
+        {
+            var rejected=false;try{Hp8C40CtgpQualification.VerifyNvmlIdentity(identity.Item1,identity.Item2,identity.Item3);}catch(InvalidOperationException){rejected=true;}
+            Require(rejected,"Removing the driver allowlist weakened VBIOS, power identity or API availability checks.");
+        }
+        Console.WriteLine("PASS driver updates: 621.01/621.40/621.47 and future versions accepted; missing identity, different VBIOS and power maximum still refused.");
     }
     private static async Task LifecycleTaskSettlementAsync()
     {
@@ -44,21 +58,28 @@ internal static partial class WmiSharedGuardianSelfTest
         Require(!waiting.IsCompleted,"Pending native release was treated as complete.");pending.SetResult();await waiting;
         Console.WriteLine("PASS lifecycle task: exact failure key, one concurrent confirmation, pending wait, uncertainty blocked, bounded retry and settled idempotence.");
     }
-    private static async Task RefusedCtgpFanReceiptAsync()
+    private static async Task RefusedCtgpFanReceiptAsync(bool concurrentRead=false)
     {
         var folder=Path.Combine(Path.GetTempPath(),"Victus-suspend-refused-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
         using var owner=Process.GetCurrentProcess();var raw=new WmiFanGuiGuardianClient(fixture:true,fixtureDirectory:folder);
         typeof(WmiFanGuiGuardianClient).GetField("_child",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(raw,Process.GetCurrentProcess());
         using var stop=new CancellationTokenSource();
         var pulse=Task.Run(async()=>{try{while(true){raw.Heartbeat();await Task.Delay(50,stop.Token);}}catch(OperationCanceledException)when(stop.IsCancellationRequested){}});
+        var readMarker=Path.Combine(folder,"native-inflight.json");
         var host=WmiFanGuiGuardianHost.RunAsync(["fixture","--session-dir",folder,"--owner-pid",owner.Id.ToString(),"--owner-start",owner.StartTime.ToUniversalTime().Ticks.ToString()],true,
-            fixtureCtgpQualification:()=>throw new InvalidOperationException("Fixture unowned compatibility refusal"));
+            fixtureCtgpQualification:()=>
+            {
+                if(concurrentRead)File.WriteAllText(readMarker,"Fixture parent RPM read still running; no cTGP request dispatched");
+                throw new InvalidOperationException("Fixture unowned compatibility refusal");
+            });
         try
         {
             using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(12));
             while(!File.Exists(Path.Combine(folder,"ready.json")))await Task.Delay(20,budget.Token);
             raw.BeginFanSession();raw.PersistIntent(30);
-            try{await raw.SetCtgpAsync(true,budget.Token);throw new InvalidOperationException("Qualification fixture did not refuse.");}catch(IOException){}
+            try{await raw.SetCtgpAsync(true,budget.Token);throw new InvalidOperationException("Qualification fixture did not refuse.");}catch(CtgpQualificationRejectedException){}
+            Require(!host.IsCompleted&&!File.Exists(Path.Combine(folder,"stop.signal")),"An unowned qualification refusal stopped the shared guardian during an unrelated RPM read.");
+            if(concurrentRead)File.Delete(readMarker);
             var receipt=await raw.ReleaseFanDomainAsync(budget.Token);
             Require(receipt is{FanDomainReleased:true,ReleaseRequestAccepted:true,LegacyDefaultRequestAccepted:true}&&raw.Ctgp is{Managed:false,Active:false,Failure:not null}&&!host.IsCompleted,
                 "An unowned cTGP refusal invalidated confirmed fan cleanup or erased the fault.");
@@ -72,7 +93,7 @@ internal static partial class WmiSharedGuardianSelfTest
             var marker=Path.Combine(folder,"native-inflight.json");File.WriteAllText(marker,"fixture uncertainty");
             try{Require(!raw.FanReplyMatches(reply,reply.Id,owner,folder,true,true),"Pending native work was ignored.");}finally{File.Delete(marker);}
         }
-        finally{WmiFanGuiGuardianHost.RequestStop(folder,"FIXTURE_COMPLETE");await host.WaitAsync(TimeSpan.FromSeconds(10));stop.Cancel();await pulse;await raw.DisposeAsync();}
+        finally{if(concurrentRead)File.Delete(readMarker);WmiFanGuiGuardianHost.RequestStop(folder,"FIXTURE_COMPLETE");await host.WaitAsync(TimeSpan.FromSeconds(10));stop.Cancel();await pulse;await raw.DisposeAsync();}
         using var report=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,"guardian-report.json")));
         var requests=report.RootElement.GetProperty("FixtureRequests").EnumerateArray().Select(r=>r.GetProperty("CommandType").GetInt32()).ToArray();
         Require(requests.Count(t=>t==0x2E)==1&&requests.Count(t=>t==0x1A)==1&&!requests.Contains(0x22),"Refused cTGP acquired policy or repeated fan cleanup.");
@@ -129,6 +150,57 @@ internal static partial class WmiSharedGuardianSelfTest
 
 internal static partial class ProductRuntimePerformanceSelfTest
 {
+    internal static async Task RunQualificationRuntimeChecksAsync()
+    {
+        foreach(var scenario in new[]{"independent","coupled","uncertain"})
+        {
+            var folder=Path.Combine(Path.GetTempPath(),"Victus-startup-qualification-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
+            var raw=new WmiFanGuiGuardianClient(fixture:true,fixtureDirectory:folder);
+            var childField=typeof(WmiFanGuiGuardianClient).GetField("_child",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            childField.SetValue(raw,Process.GetCurrentProcess());using var owner=Process.GetCurrentProcess();
+            var marker=Path.Combine(folder,"native-inflight.json");var uncertain=Path.Combine(folder,"native-uncertain.signal");
+            var host=WmiFanGuiGuardianHost.RunAsync(["fixture","--session-dir",folder,"--owner-pid",owner.Id.ToString(),"--owner-start",owner.StartTime.ToUniversalTime().Ticks.ToString()],true,
+                fixtureCtgpQualification:()=>
+                {
+                    File.WriteAllText(marker,"Fixture parent RPM read; no cTGP dispatch");
+                    if(scenario=="uncertain")File.WriteAllText(uncertain,"Fixture unknown completion; must fence");
+                    throw new InvalidOperationException("Fixture VBIOS qualification refused before cTGP dispatch.");
+                });
+            var p=RepairProfiles() with{CtgpEnabled=true,Functions=RepairProfiles().Functions! with
+                {Ctgp=new(VictusFanControl.Product.ProductFunctionBinding.StartWithAutomatic,true),StopAutomaticOnCtgpFailure=scenario=="coupled"}};
+            var f=new RepairFixture(p,wmi:true,wmiClient:raw);
+            try
+            {
+                using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while(!File.Exists(Path.Combine(folder,"ready.json")))await Task.Delay(20,budget.Token);
+                bool rejected=false;
+                try{await f.Runtime.SelectFanModeAsync(VictusFanControl.Control.Adaptive.AdaptiveFanProductionMode.Automatic,p).WaitAsync(budget.Token);}
+                catch(Exception error)when(error is IOException or InvalidOperationException){rejected=true;}
+                Require(rejected==(scenario!="independent"),"Runtime ignored explicit cTGP coupling or stopped independent Automatic for an ordinary RPM read.");
+                if(scenario=="independent")
+                {
+                    Require(f.Runtime.State.FanMode=="Automatic"&&!f.Runtime.State.LifecycleBlocked&&f.Runtime.State.FunctionRequests.Ctgp&&
+                        f.Shared!.CtgpFaulted&&!host.IsCompleted&&raw.Ctgp is{Active:false,Managed:false,FailureKind:"QualificationRefused"},
+                        "Startup erased the cTGP refusal, changed intent or lost independent fan control.");
+                    // Repeating the same selection must remain local without reacquiring cTGP.
+                    var reconcile=(Task)typeof(ProductRuntime).GetMethod("ReconcileAutomaticCtgpAsync",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(f.Runtime,null)!;
+                    await reconcile.WaitAsync(budget.Token);
+                    Require(f.Runtime.State.FanMode=="Automatic"&&!host.IsCompleted,"A retained refusal stopped Automatic on reconciliation.");
+                }
+            }
+            finally
+            {
+                File.Delete(marker);File.Delete(uncertain);WmiFanGuiGuardianHost.RequestStop(folder,"FIXTURE_COMPLETE");
+                await host.WaitAsync(TimeSpan.FromSeconds(10));
+                // The in-process host shares this test's PID; dispose it only
+                // after its real Task ended, never wait for our own process exit.
+                childField.SetValue(raw,null);await f.DisposeAsync();await raw.DisposeAsync();
+            }
+            using var report=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,"guardian-report.json")));
+            Require(!report.RootElement.GetProperty("FixtureRequests").EnumerateArray().Any(r=>r.GetProperty("CommandType").GetInt32()==0x22),"Refused qualification dispatched cTGP policy.");
+            Console.WriteLine("PASS startup qualification "+scenario+": concurrent RPM isolated, explicit failure policy respected, uncertain completion fenced, zero cTGP setters.");
+        }
+    }
     internal static async Task RunSuspendRuntimeChecksAsync()
     {
         var profiles=RepairProfiles();await using var f=new RepairFixture(profiles,wmi:true);

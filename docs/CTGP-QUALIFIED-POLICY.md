@@ -4,7 +4,7 @@ La opción está desactivada por defecto, se guarda con los perfiles y sólo se 
 
 ## Calificación y alcance
 
-Identidad exacta HP 8C40/F.18 y SKU calificado por el resolver existente; DSDT de 678970 bytes, SHA-256 `e4ab0da54f9e18b50f68d6f38eca5e7b95db04fcc9435b8b8e732871fcb8ed39`; PCI 10DE:28A0/subsystem 103C:8C40; VBIOS 95.07.2B.00.54; driver 621.01; NVML máximo 75000 mW; adaptador HP reconocido de 200 W. Una actualización que cambie la configuración exige nueva revisión. La calificación NVML y DSDT es de lectura; no aplica límites.
+Identidad exacta HP 8C40/F.18 y SKU calificado por el resolver existente; DSDT de 678970 bytes, SHA-256 `e4ab0da54f9e18b50f68d6f38eca5e7b95db04fcc9435b8b8e732871fcb8ed39`; PCI 10DE:28A0/subsystem 103C:8C40; VBIOS 95.07.2B.00.54; NVML máximo 75000 mW; adaptador HP reconocido de 200 W. Desde 1.15.4, por petición explícita del usuario, el número de versión del controlador NVIDIA ya no limita cTGP: se comprueba que NVML responda y devuelva una identidad no vacía. La lectura de la VBIOS, el máximo de potencia, la política HP inicial, la confirmación de aplicación y la restauración siguen siendo obligatorias. La calificación NVML y DSDT es de lectura; no aplica límites.
 
 La interfaz admite una selección booleana, sin entrada de vatios. Sólo se autorizan HP command 20008h: GET 21h (4 bytes), GET 28h (128 bytes) y SET 22h (4 bytes), con payload fijo. Se exige estado inicial `00 01 01 00`; el estado activo es `01 01 01 00`. El cuarto byte permanece cero. El SET coescribe los bytes AC/DC y ejecuta la notificación OEM; por eso no se admite una política inicial diferente. No cambia VBIOS ni habilita 80–85 W.
 

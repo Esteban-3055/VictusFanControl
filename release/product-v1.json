@@ -80,7 +80,7 @@
     "normalAutomaticPromoted": false,
     "auxiliaryFault": "not-applicable-no-acquisition"
   },
-  "version": "1.15.3",
+  "version": "1.15.4",
   "physicalPassClaimed": false,
   "manualAutomaticRetryPhysicalValidation": "pending-current-target-observation",
   "automaticProtectionControls": "independent-cpu-temperature-gpu-temperature-handoffs-clean-resume-10-30-60s-three-attempts",
@@ -215,7 +215,8 @@
     "defaultEnabled": false,
     "activation": "per-function-opt-in-qualified-AC-only-selectable-Automatic-link",
     "owner": "application-shared-wmi-guardian-with-scoped-fan-lifetime",
-    "target": "8C40-F18-audited-DSDT-RTX4060-8C40103C-VBIOS95.07.2B.00.54-driver621.01-200W",
+    "target": "8C40-F18-audited-DSDT-RTX4060-8C40103C-VBIOS95.07.2B.00.54-200W",
+    "driverPolicy": "readable-NVML-driver-version-no-version-allowlist-user-authorized",
     "maximumPowerWatts": 75,
     "wattsInput": false,
     "restoration": "original-policy-readback-twice-before-lease-retirement",

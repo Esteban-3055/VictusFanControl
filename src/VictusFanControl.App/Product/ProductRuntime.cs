@@ -1151,10 +1151,14 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
     private bool SharedWmiUncertain=>_fanGuardian is not null&&
         (File.Exists(Path.Combine(_fanGuardian.SessionDirectory,"native-uncertain.signal"))||
          File.Exists(Path.Combine(_fanGuardian.SessionDirectory,"native-inflight.json")));
+    private bool CtgpFailureIsLocal(Exception error)=>!SharedWmiUncertain||
+        error is CtgpQualificationRejectedException&&_fanGuardian is{HasChild:true,ChildExited:false}&&
+        !File.Exists(Path.Combine(_fanGuardian.SessionDirectory,"native-uncertain.signal"))&&
+        !File.Exists(Path.Combine(_fanGuardian.SessionDirectory,"stop.signal"));
     private async Task ReconcileAutomaticCtgpAsync()
     {
         try{await ReconcileCtgpAsync();}
-        catch(Exception error)when(!_functionPolicies.StopAutomaticOnCtgpFailure&&!SharedWmiUncertain)
+        catch(Exception error)when(!_functionPolicies.StopAutomaticOnCtgpFailure&&CtgpFailureIsLocal(error))
         { _ctgpFaulted=CaptureCtgpFault(_ctgpFaulted,_fanGuardian?.Ctgp,_wmi?.ReleaseEvidence)||_wmiLifetime?.CtgpFaulted==true;
             Publish("cTGP requiere revisión; se conserva Automático y los controles independientes.",error.Message); }
     }
