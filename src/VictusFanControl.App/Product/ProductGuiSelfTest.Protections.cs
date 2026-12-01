@@ -120,6 +120,6 @@ internal static partial class ProductGuiSelfTest
             }
         Console.WriteLine("Unattended Automatic resumption: PASS (old-runtime release fence, failed-release retention, frozen active preferences, 30s fresh-acquisition gate and same GUI; zero hardware IO).");
         }
-        finally{Environment.ExitCode=exitCode;if(Directory.Exists(root))Directory.Delete(root,true);}
+        finally{Environment.ExitCode=exitCode;WaitOptionalDiagnostics();if(Directory.Exists(root))Directory.Delete(root,true);}
     }
 }
