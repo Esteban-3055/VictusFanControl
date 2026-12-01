@@ -193,7 +193,7 @@ internal static class WmiFanGuiGuardianHost
                             ctgp.Fail(ex,"Apply"); PublishCtgp();
                             // A refused qualification has not acquired cTGP. Only
                             // owned or uncertain native work closes the shared resource.
-                            // Qualification ran before any cTGP HP request. An RPM
+                            // These checks precede any cTGP policy setter. An RPM
                             // read in the parent may still hold its own marker;
                             // it must finish normally, not become a cTGP failure.
                             // Uncertain completion still fences the shared resource.

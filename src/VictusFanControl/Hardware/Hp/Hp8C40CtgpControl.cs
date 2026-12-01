@@ -15,7 +15,8 @@ internal sealed class CtgpObservationDeferredException(WmiNativeSlotBusyExceptio
 internal sealed class CtgpObservationUnavailableException(CtgpObservationDeferredException inner)
     : TimeoutException("cTGP: venció la confirmación mientras esperaba acceso WMI.", inner);
 internal sealed class CtgpActivationDeferredException(string reason) : IOException(reason);
-// Raised only before cTGP sends any HP policy request or acquires ownership.
+// Raised only before a cTGP policy setter or ownership acquisition. Read-only
+// adapter/baseline checks may have completed; they acquire no policy to restore.
 internal sealed class CtgpQualificationRejectedException(string reason,Exception? inner=null) : InvalidOperationException(reason,inner);
 internal sealed class CtgpObservationReadException(Exception inner)
     : IOException("cTGP: falló la consulta de política HP ("+inner.GetType().Name+", 0x"+unchecked((uint)inner.HResult).ToString("X8")+"). "+inner.Message,inner);

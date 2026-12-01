@@ -17,6 +17,7 @@ internal static partial class ProductRuntimePerformanceSelfTest
             await LiveCtgpRetryAndOffAsync();
             await StartupSelectionsSurviveAsync();
             await ScopedOwnerConfirmationAsync();
+            await ScopedSourceFailureIsObservedAsync();
             Console.WriteLine("PASS audit runtime regressions: typed unsent refusals, live shared-child retry, safe manual retry budget, immediate OFF, startup overrides, scoped healthy-peer admission and ownership fences; fixture IO only.");
             return 0;
         }
@@ -105,6 +106,24 @@ internal static partial class ProductRuntimePerformanceSelfTest
             }
         }
         typeof(PerformanceGuardianClient).GetProperty("LastStatus",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(f.Client,original);
+    }
+    private static async Task ScopedSourceFailureIsObservedAsync()
+    {
+        var p=RepairProfiles();await using var f=new RepairFixture(p);f.Runtime.FunctionRecoveryClock=()=>0;
+        await f.Runtime.SetPerformanceDomainAsync(true,true,p);await f.Runtime.SetPerformanceDomainAsync(false,true,p);
+        var original=f.Client.LastStatus!;
+        foreach(var cpu in new[]{true,false})
+        {
+            var observed=original with{DomainIsolationKnown=true,SourceRuntimeActive=true,RuntimeFailure="Synthetic source refusal",
+                CpuRuntimeFailure=cpu?"CPU source refusal":null,GpuRuntimeFailure=cpu?null:"GPU source refusal"};
+            typeof(PerformanceGuardianClient).GetProperty("LastStatus",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(f.Client,observed);
+            await f.Reconcile();
+            var function=cpu?ProductFunction.CpuLimits:ProductFunction.GpuClocks;var peer=cpu?ProductFunction.GpuClocks:ProductFunction.CpuLimits;
+            Require(f.Runtime.State.FunctionFaults.Get(function)&&!f.Runtime.State.FunctionFaults.Get(peer),
+                "A scoped source failure with an Active domain was ignored or faulted its healthy peer.");
+            typeof(PerformanceGuardianClient).GetProperty("LastStatus",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(f.Client,original);
+            await f.Runtime.SetPerformanceDomainAsync(cpu,true,p);
+        }
     }
 }
 

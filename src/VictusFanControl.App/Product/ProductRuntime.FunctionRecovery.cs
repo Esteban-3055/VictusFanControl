@@ -19,9 +19,11 @@ internal sealed partial class ProductRuntime
     {
         if(!applied||!_functionRequests.Get(function)||_functionFaults.Get(function)||_performanceUpdating||!_performance.LastStatusFresh)return;
         var status=function==ProductFunction.CpuLimits?_performance.LastStatus?.CpuState:_performance.LastStatus?.GpuState;
-        if(status is not("Failed" or "Faulted" or "RecoveryRequired" or "Contested" or "Yielded"))return;
+        var sourceFailure=_performance.LastStatus is{DomainIsolationKnown:true} scoped?
+            function==ProductFunction.CpuLimits?scoped.CpuRuntimeFailure:scoped.GpuRuntimeFailure:null;
+        if(sourceFailure is null&&status is not("Failed" or "Faulted" or "RecoveryRequired" or "Contested" or "Yielded"))return;
         var detail=function==ProductFunction.CpuLimits?_performance.LastStatus?.CpuStatus:_performance.LastStatus?.GpuStatus;
-        RecordFunctionFailure(function,new IOException(detail??"El dominio perdió su confirmación."));
+        RecordFunctionFailure(function,new IOException(sourceFailure??detail??"El dominio perdió su confirmación."));
         if(status is "RecoveryRequired" or "Contested" or "Yielded")
             Retry(function).WaitForConfirmation("El controlador de esta función requiere revisión: "+detail);
     }

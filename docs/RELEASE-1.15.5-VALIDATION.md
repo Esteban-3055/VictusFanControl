@@ -29,6 +29,9 @@ de software no acredita una nueva cualificación física del portátil.
   una liberación sin confirmar siguen cerrando la admisión correspondiente.
 - Apagar impide trabajo aún no despachado; no declara cancelada una orden nativa
   que ya se haya enviado.
+- Un error de fuente identificado por dominio inicia su propia recuperación
+  aunque el estado de su controlador siga figurando como activo. Las pruebas
+  verifican ambos sentidos sin marcar como fallido al componente sano.
 - No se cambia el firmware ESP32, la calificación HP/NVIDIA, el control térmico
   ni los valores de perfiles del usuario.
 
