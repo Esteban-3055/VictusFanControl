@@ -214,19 +214,21 @@ internal static partial class ProductRuntimePerformanceSelfTest
         await using var f=new RepairFixture(RepairProfiles(),wmi:true);await f.Runtime.SetCtgpAsync(true);
         var gate=(SemaphoreSlim)typeof(ProductWmiLifetime).GetField("_commands",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(f.Shared)!;
         var pending=typeof(ProductWmiLifetime).GetField("_ctgpPendingCommands",BindingFlags.Instance|BindingFlags.NonPublic)!;
-        await gate.WaitAsync();var off=f.Runtime.SetCtgpAsync(false);var queued=false;
+        await gate.WaitAsync();Task? off=null;var queued=false;
         try
         {
             var clock=Stopwatch.StartNew();
-            while((int)pending.GetValue(f.Shared)!<2&&clock.ElapsedMilliseconds<4000)
+            while((int)pending.GetValue(f.Shared)!<1&&clock.ElapsedMilliseconds<4000)
             {
                 WmiFanExperiment.WriteJson(Path.Combine(f.Raw!.SessionDirectory,"ctgp-status.json"),new CtgpStatus("Waiting",false,false,null,DateTimeOffset.UtcNow));
                 await Task.Delay(15);
             }
-            queued=(int)pending.GetValue(f.Shared)!>=2;
+            queued=(int)pending.GetValue(f.Shared)!>=1;
+            off=f.Runtime.SetCtgpAsync(false);
+            Require(!f.Shared!.CtgpWanted,"OFF did not synchronously invalidate an already queued retry.");
         }
         finally{gate.Release();}
-        await off;var drain=Stopwatch.StartNew();while(f.Shared!.CtgpChanging&&drain.ElapsedMilliseconds<5000)await Task.Delay(10);
+        if(off is not null)await off;var drain=Stopwatch.StartNew();while(f.Shared!.CtgpChanging&&drain.ElapsedMilliseconds<5000)await Task.Delay(10);
         Require(queued&&!f.Shared.CtgpWanted&&!f.Shared.CtgpChanging,"C01 retry fixture did not drain OFF correctly.");
         await f.DisposeAsync();using var report=JsonDocument.Parse(File.ReadAllText(f.Raw!.ReportPath));
         var setters=report.RootElement.GetProperty("FixtureRequests").EnumerateArray().Where(x=>x.GetProperty("CommandType").GetInt32()==0x22)

@@ -77,6 +77,7 @@ internal sealed partial class ProductRuntime
                     BatteryPl1Watts=values.BatteryPl1Watts,BatteryPl2Watts=values.BatteryPl2Watts}:
                     peer with{GpuEnabled=true,AcGpuMaximumMHz=values.AcGpuMaximumMHz,BatteryGpuMaximumMHz=values.BatteryGpuMaximumMHz};
             }
+            if(!_functionRequests.Get(function)){retry.Cancel();return;}
             await ApplyPerformanceConfigurationAsync(candidate);
             _functionFaults=_functionFaults.With(function,false);retry.Succeeded(FunctionRecoveryClock());
             Publish("Función recuperada; los demás controles conservan su sesión.");

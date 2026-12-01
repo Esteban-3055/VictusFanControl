@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.15.5 (preview)
+
+- Keep independent fan recovery and healthy CPU/GPU updates available after a scoped domain failure, preserving exact owner/journal, lifecycle and shared-uncertainty checks.
+- Fix pre-acquisition cTGP refusals, retries beside a current fan owner, safe explicit retry after budget exhaustion, and immediate OFF intent before queued work.
+- Preserve pending Automatic and explicit function choices; handle dimmed display resume, persistent Faulted telemetry and power events during early recovery inventory reads.
+- Add isolated runtime and hidden-form regression coverage. Installation and current-target physical suspend/resume validation remain pending.
+
 ## v1.3.15 (preview)
 
 - Add opt-in AC-only cTGP coupled to Automatic for the qualified HP 8C40/F.18 configuration, with detached guardian restoration and readback. Default off; no watts input or VBIOS modification.

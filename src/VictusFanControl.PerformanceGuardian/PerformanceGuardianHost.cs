@@ -692,10 +692,11 @@ internal sealed class PerformanceGuardianHost
                         throw new InvalidOperationException("This Guardian does not support live configuration updates.");
                     var next = request.Configuration ?? throw new InvalidOperationException("Missing validated presets.");
                     next.Validate();
+                    var changed=configured.Configuration.ChangedDomains(next);
                     try
                     {
                         runtime.ExecuteConfigurationUpdate(source => configured.UpdateConfiguration(next, source),
-                            ()=> (configured.Configuration.CpuEnabled,configured.Configuration.GpuEnabled));
+                            ()=> (configured.Configuration.CpuEnabled,configured.Configuration.GpuEnabled),changed.Cpu,changed.Gpu);
                     }
                     finally
                     {
@@ -951,7 +952,8 @@ internal sealed class PerformanceGuardianHost
                 source.BlockingFailure,
                 (_domains as IGuardianConfigurableDomains)?.Configuration,
                 result.Code == PerformanceGuardianProtocol.ReleaseFailedDraining ? domains.RecoveryGpuSession : null,
-                domains.CpuSession,domains.GpuSession);
+                domains.CpuSession,domains.GpuSession,source.DomainIsolationKnown,source.Active,
+                source.SharedFailure,source.CpuFailure,source.GpuFailure);
         },reconcile: request.Type==PerformanceGuardianProtocol.Status && result.Accepted && result.SessionEnabled &&
             _domains is IGuardianConfigurableDomains);
 

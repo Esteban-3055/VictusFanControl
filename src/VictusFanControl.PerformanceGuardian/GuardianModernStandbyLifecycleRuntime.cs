@@ -142,7 +142,8 @@ internal sealed class GuardianModernStandbyLifecycleRuntime :
         lock (_sync)
         {
             var permitted=reconcile && _active && !_suspended && !_primaryDisplayReleaseCompleted && _failure is null;
-            return _inner.CaptureStatus(capture,permitted);
+            return _inner.CaptureStatus(source=>capture(!_active||_suspended||_primaryDisplayReleaseCompleted||_failure is not null
+                ?source with{Active=false,SharedFailure=_failure??"Lifecycle boundary pending"}:source),permitted);
         }
     }
 
@@ -206,14 +207,15 @@ internal sealed class GuardianModernStandbyLifecycleRuntime :
         }
     }
 
-    public void ExecuteConfigurationUpdate(Action<PerformancePowerSourceKind> update,Func<(bool Cpu,bool Gpu)>? selection=null)
+    public void ExecuteConfigurationUpdate(Action<PerformancePowerSourceKind> update,Func<(bool Cpu,bool Gpu)>? selection=null,
+        bool updateCpu=true,bool updateGpu=true)
     {
         ThrowIfDisposed();
         lock (_sync)
         {
             if (!_active || _suspended || _primaryDisplayReleaseCompleted || _failure is not null || _inner is not IGuardianConfigurationRuntime runtime)
                 throw new InvalidOperationException("Display/lifecycle boundary blocks configuration update.");
-            try{runtime.ExecuteConfigurationUpdate(update,selection);}
+            try{runtime.ExecuteConfigurationUpdate(update,selection,updateCpu,updateGpu);}
             finally
             {
                 if(selection is not null){var domains=selection();_cpuEnabled=domains.Cpu;_gpuEnabled=domains.Gpu;}

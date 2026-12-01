@@ -51,7 +51,12 @@ internal sealed record PerformanceGuardianResponse(
     PerformanceGuiSessionConfiguration? Configuration = null,
     Guid? RecoveryGpuSession = null,
     Guid? CpuSession = null,
-    Guid? GpuSession = null);
+    Guid? GpuSession = null,
+    bool DomainIsolationKnown = false,
+    bool SourceRuntimeActive = false,
+    string? SharedRuntimeFailure = null,
+    string? CpuRuntimeFailure = null,
+    string? GpuRuntimeFailure = null);
 
 internal sealed class PerformanceGuardianProtocolException :
     IOException

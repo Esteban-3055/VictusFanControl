@@ -29,6 +29,8 @@ internal sealed partial class ProductForm
         // Reserve the same task used by exit/update recovery before any background work.
         _restarting = true; _restartLifecycleInterrupted = false; _canvas.Busy = true; _presentationTimer.Stop();
         var enteredRecovery = false;
+        var fencedOwner = _runtime;
+        var admissionFenced = false;
         var before = _canvas.State;
         var preferences = ProductProfilesStore.Copy(Draft);
         var diagnostic = Path.Combine(_restartDirectory ?? AppLog.SessionDirectory,
@@ -38,6 +40,7 @@ internal sealed partial class ProductForm
         {
             // Mandatory admission fence precedes every optional read/export.
             _runtime?.FenceLifecycle("Recuperación de sesión solicitada");
+            admissionFenced = fencedOwner is not null;
             _ = ProductDiagnostics.TryExportAsync(diagnostic,before,preferences,AppLog.CurrentLogPath);
             // Capture authority before closing, including the current owner's
             // lease. Only the exact remaining subset can be recovered later.
@@ -70,7 +73,19 @@ internal sealed partial class ProductForm
         {
             if (!enteredRecovery)
             {
+                // Power handlers defer to this operation while it owns the
+                // admission fence. An interruption before disposal must still
+                // have an exact cleanup task; it cannot reuse the old completed
+                // lifecycle receipt. Resume events received during the read are
+                // reconciled below once cleanup has completed.
+                if(admissionFenced&&_restartLifecycleInterrupted&&ReferenceEquals(_runtime,fencedOwner))
+                {
+                    try{await QueueLifecycleRelease("Recovery preparation interrupted by power boundary");}
+                    catch(Exception releaseError){AppLog.Write("Interrupted recovery cleanup retained: "+releaseError);}
+                }
                 _restarting = false; _recoveryTask = null; _canvas.Busy = _pendingCommands > 0;
+                if(admissionFenced&&_restartLifecycleInterrupted&&!_displayOff&&!_systemSuspended&&
+                    !_closing&&!_exitRequested&&ReferenceEquals(_runtime,fencedOwner))await ResumeAfterReleaseAsync();
                 if (!_closing && !_exitRequested) _presentationTimer.Start();
                 _canvas.Invalidate();
             }

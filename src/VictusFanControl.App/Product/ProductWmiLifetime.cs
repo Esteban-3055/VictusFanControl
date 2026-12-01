@@ -37,6 +37,18 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
     internal IWmiFanGuiGuardian FanLease=>new FanDomainLease(this);
     internal void FenceForLifecycle()=>_systemBlocked=true;
     internal void ResumeAfterLifecycle()=>_systemBlocked=false;
+    // Withdraw intent before a different function's command queue can drain.
+    // A native command already dispatched still has to report its own result.
+    internal void CancelCtgpActivation()
+    {
+        Interlocked.Increment(ref _ctgpRequestGeneration);
+        _ctgpWanted=false;_ctgpEligible=false;_retry.Cancel();
+    }
+    private bool ExistingGuardianCanRetry=>Client.HasChild&&!Client.ChildExited&&!Client.HasCompletedRelease&&
+        !new[]{"stop.signal","native-uncertain.signal"}.Any(name=>File.Exists(Path.Combine(Client.SessionDirectory,name)));
+    private bool ConfirmedIdleCtgp=>!_ctgpFaulted&&
+        (Client.HasCompletedRelease||Client.Ctgp?.ConfirmsSelection(false,DateTimeOffset.UtcNow)==true)&&
+        !new[]{"native-uncertain.signal","native-inflight.json"}.Any(name=>File.Exists(Path.Combine(Client.SessionDirectory,name)));
     internal async Task StartAsync(CancellationToken token)
     {
         await _startup.WaitAsync(token).ConfigureAwait(false);
@@ -63,7 +75,10 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
             if(generation!=Volatile.Read(ref _ctgpRequestGeneration)){DeferStaleRetry();return;}
             eligible&=!_systemBlocked;
             if(changeIntent&&_retry.State.Pending&&wanted&&eligible)
-            {_ctgpWanted=wanted;_ctgpEligible=eligible;return;}
+            {
+                if(_retry.State.Attempts>=3&&ConfirmedIdleCtgp)_retry.Cancel();
+                else {_ctgpWanted=wanted;_ctgpEligible=eligible;return;}
+            }
             if(!changeIntent&&(!_ctgpWanted||!_ctgpEligible||_ctgpFaulted||_systemBlocked)){DeferStaleRetry();return;}
             eligible&=!_systemBlocked;
             if(changeIntent){_ctgpWanted=wanted;_ctgpEligible=eligible;}
@@ -127,7 +142,7 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
         if(Client.ChildExited||Client.CompletedRelease is{} completed&&!ReferenceEquals(completed,_observedRelease))
         {await ObserveCompletedExitAsync().ConfigureAwait(false);Notify();return;}
         if(_retry.State.Pending&&!_ctgpFaulted&&_ctgpWanted&&_ctgpEligible&&!_systemBlocked&&source.Read().Source==PerformancePowerSourceKind.Ac&&
-            _retry.TryBegin(RecoveryClock(),CanRestartAfterFailure?.Invoke()==true))
+            _retry.TryBegin(RecoveryClock(),ExistingGuardianCanRetry||CanRestartAfterFailure?.Invoke()==true))
         {
             var requestGeneration=Volatile.Read(ref _ctgpRequestGeneration);
             try{await ApplyCtgpAsync(true,true,requestGeneration,changeIntent:false,_stop.Token).ConfigureAwait(false);}

@@ -81,6 +81,12 @@ internal static class Program
         {Environment.ExitCode=ProductRuntimePerformanceSelfTest.RunRepairChecksAsync().GetAwaiter().GetResult();return;}
         if(args.SequenceEqual(new[]{"--local-recovery-self-test"}))
         {Environment.ExitCode=ProductRuntimePerformanceSelfTest.RunLocalRecoveryChecksAsync().GetAwaiter().GetResult();return;}
+        if(args.SequenceEqual(new[]{"--isolation-audit-self-test"}))
+        {
+            var result=ProductRuntimePerformanceSelfTest.RunAuditRegressionChecksAsync().GetAwaiter().GetResult();
+            if(result==0){ApplicationConfiguration.Initialize();result=ProductAuditGuiSelfTest.Run();}
+            Environment.ExitCode=result;return;
+        }
         if(args.SequenceEqual(new[]{"--function-rules-self-test"}))
         {Environment.ExitCode=ProductFunctionRuleEditingSelfTest.RunAsync().GetAwaiter().GetResult();return;}
         if(args.SequenceEqual(new[]{"--functions-ui-preview"}))

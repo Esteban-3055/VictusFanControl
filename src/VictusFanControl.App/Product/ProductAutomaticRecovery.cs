@@ -39,7 +39,7 @@ internal sealed class ProductAutomaticRecovery
     internal bool TakeSessionRequest(ProductRuntimeState state, long now)
     {
         if (state.PerformanceRecovery?.Pending == true || state.AutomaticReview ||
-            state.Runtime is not ("Degraded" or "Failed" or "Recovering") ||
+            state.Runtime is not ("Degraded" or "Failed" or "Faulted" or "Recovering") ||
             state.FanMode == "Automatic" && !state.LifecycleBlocked ||
             state.AutomaticPreparing || state.PerformanceUpdating)
         { _sessionSince = null; return false; }

@@ -43,7 +43,22 @@ internal sealed class PerformanceGuardianClient
         (s.CpuEnabled?s.CpuState=="Active":s.CpuState=="Disabled") &&
         (s.GpuEnabled?s.GpuState=="ActiveUnverified":s.GpuState=="Disabled");
     internal bool OwnerRunning {get{try{return _process is{HasExited:false};}catch(InvalidOperationException){return false;}}}
-    internal bool SessionAvailable => LastStatusFresh&&LastStatus is{Ok:true,SessionEnabled:true,RuntimeFailure:null,PowerSource:"Ac" or "Battery"}&&AppliedConfiguration is not null;
+    internal bool SessionAvailable => OwnerSessionConfirmed;
+    // Health and identity are different claims. A local failed domain keeps its
+    // owner and journal; it does not invalidate the other domain or fan owner.
+    // Older replies without scoped evidence retain the conservative health gate.
+    internal bool OwnerSessionConfirmed=>LastStatusFresh&&LastStatus is{Ok:true,SessionEnabled:true,PowerSource:"Ac" or "Battery"} s&&
+        AppliedConfiguration is not null&&s.Configuration==AppliedConfiguration&&
+        (s.DomainIsolationKnown?s.SourceRuntimeActive&&s.SharedRuntimeFailure is null&&
+            (s.RuntimeFailure is null||s.CpuRuntimeFailure is not null||s.GpuRuntimeFailure is not null):LimitsActive)&&
+        PerformanceRetainedSession.MatchesJournals(s,new(s.CpuSession,s.GpuSession));
+    internal bool CanUpdateConfiguration(PerformanceGuiSessionConfiguration next)
+    {
+        if(!OwnerSessionConfirmed||AppliedConfiguration is not{} before||LastStatus is not{} s)return false;
+        var changed=before.ChangedDomains(next);
+        return (!changed.Cpu||s.CpuRuntimeFailure is null&&(before.CpuEnabled?s.CpuState=="Active":s.CpuState=="Disabled"))&&
+            (!changed.Gpu||s.GpuRuntimeFailure is null&&(before.GpuEnabled?s.GpuState=="ActiveUnverified":s.GpuState=="Disabled"));
+    }
 
     internal PerformanceGuardianClient(string modulesDirectory, Func<ProcessStartInfo, Process?>? startProcess = null,
         Func<PerformanceRecoveryPreview>? recoveryPreview = null)
@@ -107,7 +122,7 @@ internal sealed class PerformanceGuardianClient
         await _gate.WaitAsync(admission.Token).ConfigureAwait(false);
         try
         {
-            if (_process is null || _process.HasExited || !SessionAvailable || AppliedConfiguration is null)
+            if (_process is null || _process.HasExited || !CanUpdateConfiguration(configuration) || AppliedConfiguration is null)
                 throw new InvalidOperationException("Actualizar requiere la misma sesión sana y una selección CPU/GPU confirmada.");
             // A pending STATUS owns the transport only, not a performance update.
             // Pause fan dispatch and start the write deadline once this owner is free.
@@ -197,7 +212,7 @@ internal sealed class PerformanceGuardianClient
             return new(0,0,0,0,Guid.Empty,null,null,null);
         }
         var status=await StatusAsync().ConfigureAwait(false);
-        if(status is null||!LimitsActive||status.PowerSource is not("Ac" or "Battery")||status.Configuration!=AppliedConfiguration||
+        if(status is null||!OwnerSessionConfirmed||status.PowerSource is not("Ac" or "Battery")||status.Configuration!=AppliedConfiguration||
             !PerformanceRetainedSession.MatchesJournals(status,readJournals()))
             throw new IOException("La sesión CPU/GPU no acredita los registros exactos que se intentan conservar.");
         if(_process is not{HasExited:false} process||process.StartTime.ToUniversalTime().Ticks!=_guardianStart)
@@ -211,7 +226,7 @@ internal sealed class PerformanceGuardianClient
         {
             return receipt.OwnerPid==_ownerPid&&receipt.OwnerStart==_ownerStart&&receipt.Nonce==_nonce&&
                 _process is{HasExited:false} process&&process.Id==receipt.GuardianPid&&process.StartTime.ToUniversalTime().Ticks==receipt.GuardianStart&&
-                LimitsActive&&LastStatus?.PowerSource is "Ac" or "Battery"&&AppliedConfiguration==receipt.Configuration&&
+                OwnerSessionConfirmed&&LastStatus?.PowerSource is "Ac" or "Battery"&&AppliedConfiguration==receipt.Configuration&&
                 LastStatus?.CpuSession==receipt.Cpu&&LastStatus?.GpuSession==receipt.Gpu;
         }
         catch(InvalidOperationException){return false;}

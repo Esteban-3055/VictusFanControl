@@ -16,6 +16,10 @@ public sealed record PerformanceGuiSessionConfiguration
 
     public int AcGpuMaximumMHz { get; init; } = GpuProductPreferences.QualifiedAcMaximumMHz;
     public int BatteryGpuMaximumMHz { get; init; } = GpuProductPreferences.QualifiedBatteryMaximumMHz;
+    internal (bool Cpu,bool Gpu) ChangedDomains(PerformanceGuiSessionConfiguration next)=>(
+        CpuEnabled!=next.CpuEnabled||CpuEnabled&&(AcPl1Watts!=next.AcPl1Watts||AcPl2Watts!=next.AcPl2Watts||
+            BatteryPl1Watts!=next.BatteryPl1Watts||BatteryPl2Watts!=next.BatteryPl2Watts),
+        GpuEnabled!=next.GpuEnabled||GpuEnabled&&(AcGpuMaximumMHz!=next.AcGpuMaximumMHz||BatteryGpuMaximumMHz!=next.BatteryGpuMaximumMHz));
 
     internal GpuClockPresetSet GpuPresets()
     {

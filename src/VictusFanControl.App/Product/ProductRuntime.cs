@@ -197,6 +197,8 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
     }
     private int _retryBoundaryClaimed;
     private readonly SemaphoreSlim _commands = new(1,1);
+    private readonly long[] _functionRequestGenerations=new long[4];
+    private ProductFunctionFlags _explicitFunctionSelections=new();
     private readonly SemaphoreSlim _fanCommands = new(1,1);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _stateSync = new();
@@ -257,6 +259,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         _functionCoordinationExplicit=retainedOwner?._functionCoordinationExplicit??profiles.Functions is not null;
         _latestFunctionProfiles=retainedOwner?._latestFunctionProfiles??ProductProfilesStore.Freeze(profiles);
         _functionRequests=releasedRuntime?._functionRequests??ProductFunctionCoordination.ApplicationStart(_functionPolicies);
+        _explicitFunctionSelections=releasedRuntime?._explicitFunctionSelections??new();
         _functionFaults=retainedOwner?._functionFaults??new();
         _functionFanMode=retainedOwner?._functionFanMode??ProductFunctionFanMode.Firmware;
         if(retainedOwner is not null){_functionRetries=retainedOwner._functionRetries;FunctionRecoveryClock=retainedOwner.FunctionRecoveryClock;}
@@ -574,8 +577,17 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
             _functionFanMode=ProductFunctionFanMode.Firmware;
         if(!_functionCoordinationExplicit&&profiles.Functions is null)_functionPolicies=profiles.FunctionPolicies();
         var linked=ProductFunctionCoordination.LinkedStarts(_functionPolicies,(ProductFunctionFanMode)_controller.Mode,(ProductFunctionFanMode)mode,reason);
-        var requests=UpdateFunctionRequests(current=>ProductFunctionCoordination.EnterFanMode(_functionPolicies,current,
-            (ProductFunctionFanMode)_controller.Mode,(ProductFunctionFanMode)mode,reason));
+        var requests=UpdateFunctionRequests(current=>
+        {
+            var next=ProductFunctionCoordination.EnterFanMode(_functionPolicies,current,(ProductFunctionFanMode)_controller.Mode,(ProductFunctionFanMode)mode,reason);
+            if(reason==ProductFunctionEntryReason.ApplicationStartup)
+                foreach(var function in Enum.GetValues<ProductFunction>())
+                    if(Volatile.Read(ref _explicitFunctionSelections).Get(function))next=next.With(function,current.Get(function));
+            return next;
+        });
+        if(reason==ProductFunctionEntryReason.ApplicationStartup)
+            foreach(var function in Enum.GetValues<ProductFunction>())
+                if(Volatile.Read(ref _explicitFunctionSelections).Get(function))linked=linked.With(function,false);
         var desired=_latestFunctionProfiles.PerformanceConfiguration();var incoming=profiles.PerformanceConfiguration();
         if(linked.CpuLimits)desired=desired with{AcPl1Watts=incoming.AcPl1Watts,AcPl2Watts=incoming.AcPl2Watts,
             BatteryPl1Watts=incoming.BatteryPl1Watts,BatteryPl2Watts=incoming.BatteryPl2Watts};
@@ -1022,7 +1034,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
     private bool CanUpdatePerformance(string source,PerformanceGuiSessionConfiguration? next=null) => !_closing&&!_performanceLifecycleBlocked&&!_performanceUpdating&&
         !_automaticActivation.Pending&&(_lifecycleBlocked||!_sourceTransition.Pending)&&_target==Hp8C40TargetProfile.Instance&&
         _worker.StateMachine.State is not(SystemState.Suspended or SystemState.Suspending or SystemState.Resuming)&&
-        _performance.SessionAvailable&&_performance.LastStatus?.PowerSource==source&&source is "Ac" or "Battery"&&
+        _performance.SessionAvailable&&(next is null||_performance.CanUpdateConfiguration(next))&&_performance.LastStatus?.PowerSource==source&&source is "Ac" or "Battery"&&
         (next is null||ProductPerformanceUpdate.HasIndependentTelemetry(_snapshot,DateTimeOffset.UtcNow,_performance.AppliedConfiguration,next));
     public Task ReleasePerformanceAsync()=>CommandAsync(async()=>
     {
@@ -1032,34 +1044,37 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         await ReleasePerformanceDomainsAsync(true,true);
         Publish("Límites CPU/GPU desactivados. Se conserva el modo de ventiladores.");
     });
-    public Task SetPerformanceDomainAsync(bool cpu,bool enabled,ProductProfiles profiles)=>CommandAsync(async()=>
+    public Task SetPerformanceDomainAsync(bool cpu,bool enabled,ProductProfiles profiles)
     {
         var function=cpu?ProductFunction.CpuLimits:ProductFunction.GpuClocks;
         if(enabled)profiles.Validate();
-        UpdateFunctionRequests(current=>current.With(function,enabled));_functionFaults=_functionFaults.With(function,false);
-        Retry(function).Cancel();
-        if(!enabled){await ReleasePerformanceDomainsAsync(cpu,!cpu);return;}
-        var requestedValues=profiles.PerformanceConfiguration();
-        var pendingValues=_latestFunctionProfiles.PerformanceConfiguration();
-        var domainValues=cpu?pendingValues with{AcPl1Watts=requestedValues.AcPl1Watts,AcPl2Watts=requestedValues.AcPl2Watts,
-            BatteryPl1Watts=requestedValues.BatteryPl1Watts,BatteryPl2Watts=requestedValues.BatteryPl2Watts}:
-            pendingValues with{AcGpuMaximumMHz=requestedValues.AcGpuMaximumMHz,BatteryGpuMaximumMHz=requestedValues.BatteryGpuMaximumMHz};
-        _latestFunctionProfiles=ProductProfilesStore.Freeze(ProductPerformanceUpdate.WithPerformance(_latestFunctionProfiles,domainValues));
-        if(_performanceLifecycleBlocked||_maintenanceActive)
-            throw new InvalidOperationException("La suspensión o el mantenimiento bloquea nuevas activaciones; la solicitud se conserva sin escribir hardware.");
-        if(!FollowsCurrentMode(function)){Publish("Solicitud guardada; la coordinación espera el modo de ventiladores seleccionado.");return;}
-        var values=profiles.PerformanceConfiguration();
-        var previous=_performance.AppliedConfiguration??values with{CpuEnabled=false,GpuEnabled=false};
-        var next=cpu?previous with{CpuEnabled=true,AcPl1Watts=values.AcPl1Watts,AcPl2Watts=values.AcPl2Watts,
-            BatteryPl1Watts=values.BatteryPl1Watts,BatteryPl2Watts=values.BatteryPl2Watts}:
-            previous with{GpuEnabled=true,AcGpuMaximumMHz=values.AcGpuMaximumMHz,BatteryGpuMaximumMHz=values.BatteryGpuMaximumMHz};
-        if(!PerformancePhaseReady(_performance.AppliedConfiguration,next)||_powerSource.Read().Source is not(PerformancePowerSourceKind.Ac or PerformancePowerSourceKind.Battery)||
-            !ProductPerformanceUpdate.HasIndependentTelemetry(_snapshot,DateTimeOffset.UtcNow,_performance.AppliedConfiguration,next))
-        {Publish("Solicitud conservada; esperando la fuente y los sensores propios de la función.");return;}
-        try{await ApplyPerformanceConfigurationAsync(next);}catch(Exception error){RecordFunctionFailure(function,error);throw;}
-        if(cpu?_performance.LastStatus?.CpuState!="Active":_performance.LastStatus?.GpuState!="ActiveUnverified")
-            throw new InvalidOperationException("El dominio solicitado no confirmó actividad; libera o recupera su sesión antes de reactivarlo.");
-    });
+        return FunctionRequestAsync(function,enabled,async()=>
+        {
+            _functionFaults=_functionFaults.With(function,false);
+            Retry(function).Cancel();
+            if(!enabled){await ReleasePerformanceDomainsAsync(cpu,!cpu);return;}
+            var requestedValues=profiles.PerformanceConfiguration();
+            var pendingValues=_latestFunctionProfiles.PerformanceConfiguration();
+            var domainValues=cpu?pendingValues with{AcPl1Watts=requestedValues.AcPl1Watts,AcPl2Watts=requestedValues.AcPl2Watts,
+                BatteryPl1Watts=requestedValues.BatteryPl1Watts,BatteryPl2Watts=requestedValues.BatteryPl2Watts}:
+                pendingValues with{AcGpuMaximumMHz=requestedValues.AcGpuMaximumMHz,BatteryGpuMaximumMHz=requestedValues.BatteryGpuMaximumMHz};
+            _latestFunctionProfiles=ProductProfilesStore.Freeze(ProductPerformanceUpdate.WithPerformance(_latestFunctionProfiles,domainValues));
+            if(_performanceLifecycleBlocked||_maintenanceActive)
+                throw new InvalidOperationException("La suspensión o el mantenimiento bloquea nuevas activaciones; la solicitud se conserva sin escribir hardware.");
+            if(!FollowsCurrentMode(function)){Publish("Solicitud guardada; la coordinación espera el modo de ventiladores seleccionado.");return;}
+            var values=profiles.PerformanceConfiguration();
+            var previous=_performance.AppliedConfiguration??values with{CpuEnabled=false,GpuEnabled=false};
+            var next=cpu?previous with{CpuEnabled=true,AcPl1Watts=values.AcPl1Watts,AcPl2Watts=values.AcPl2Watts,
+                BatteryPl1Watts=values.BatteryPl1Watts,BatteryPl2Watts=values.BatteryPl2Watts}:
+                previous with{GpuEnabled=true,AcGpuMaximumMHz=values.AcGpuMaximumMHz,BatteryGpuMaximumMHz=values.BatteryGpuMaximumMHz};
+            if(!PerformancePhaseReady(_performance.AppliedConfiguration,next)||_powerSource.Read().Source is not(PerformancePowerSourceKind.Ac or PerformancePowerSourceKind.Battery)||
+                !ProductPerformanceUpdate.HasIndependentTelemetry(_snapshot,DateTimeOffset.UtcNow,_performance.AppliedConfiguration,next))
+            {Publish("Solicitud conservada; esperando la fuente y los sensores propios de la función.");return;}
+            try{await ApplyPerformanceConfigurationAsync(next);}catch(Exception error){RecordFunctionFailure(function,error);throw;}
+            if(cpu?_performance.LastStatus?.CpuState!="Active":_performance.LastStatus?.GpuState!="ActiveUnverified")
+                throw new InvalidOperationException("El dominio solicitado no confirmó actividad; libera o recupera su sesión antes de reactivarlo.");
+            });
+    }
     private async Task ReleasePerformanceDomainsAsync(bool cpu,bool gpu,bool clearRequest=true)
     {
         if(clearRequest)UpdateFunctionRequests(current=>current with{CpuLimits=cpu?false:current.CpuLimits,GpuClocks=gpu?false:current.GpuClocks});
@@ -1129,13 +1144,16 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         }
         Publish("Coordinación aplicada; cada función conserva su solicitud y confirma su propio estado.");
     });
-    public Task SetExternalCoolingRequestedAsync(bool enabled)=>CommandAsync(()=>
-    {_functionCoordinationExplicit=true;UpdateFunctionRequests(current=>current with{ExternalCooling=enabled});Publish();return Task.CompletedTask;});
-    public Task SetCtgpAsync(bool enabled)=>CommandAsync(async()=>
+    public Task SetExternalCoolingRequestedAsync(bool enabled)=>FunctionRequestAsync(ProductFunction.ExternalCooling,enabled,()=>
+    {_functionCoordinationExplicit=true;Publish();return Task.CompletedTask;});
+    public Task SetCtgpAsync(bool enabled)=>FunctionRequestAsync(ProductFunction.Ctgp,enabled,async()=>
     {
-        UpdateFunctionRequests(current=>current with{Ctgp=enabled});
-        if(!enabled&&_wmiLifetime is not null)await _wmiLifetime.SetCtgpAsync(false,false,_lifetime.Token);
-        await ReconcileCtgpAsync();
+        if(_wmiLifetime is not null)
+        {
+            _ctgpRequested=enabled;
+            await _wmiLifetime.SetCtgpAsync(enabled,enabled&&FollowsCurrentMode(ProductFunction.Ctgp)&&!_performanceLifecycleBlocked,_lifetime.Token);
+        }
+        else await ReconcileCtgpAsync();
         if(!enabled&&(_fanGuardian?.Ctgp is{Active:false,Managed:false,Failure:null}||_fanGuardian?.HasCompletedRelease==true))_ctgpFaulted=false;
         Publish();
     });
@@ -1208,6 +1226,27 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         await ReconcileCtgpAsync();Publish();
     }
     private Task CommandAsync(Func<Task> command) => RunCommandAsync(_commands,command);
+    private Task FunctionRequestAsync(ProductFunction function,bool enabled,Func<Task> command)
+    {
+        if(_closing)return Task.FromException(new ObjectDisposedException(nameof(ProductRuntime)));
+        var generation=Interlocked.Increment(ref _functionRequestGenerations[(int)function]);
+        UpdateFunctionRequests(current=>current.With(function,enabled));
+        while(true)
+        {
+            var previous=Volatile.Read(ref _explicitFunctionSelections);var next=previous.With(function,true);
+            if(ReferenceEquals(Interlocked.CompareExchange(ref _explicitFunctionSelections,next,previous),previous))break;
+        }
+        if(!enabled)
+        {
+            Retry(function).Cancel();
+            if(function==ProductFunction.Ctgp)_wmiLifetime?.CancelCtgpActivation();
+        }
+        return CommandAsync(async()=>
+        {
+            if(generation!=Volatile.Read(ref _functionRequestGenerations[(int)function]))return;
+            await command();
+        });
+    }
     private ProductFunctionFlags UpdateFunctionRequests(Func<ProductFunctionFlags,ProductFunctionFlags> change)
     {
         while(true)
@@ -1371,7 +1410,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
                 CanReleasePerformance=!_closing&&!_performanceUpdating&&_performance.OwnerRunning,
                 PerformanceLifecycleBlocked=_performanceLifecycleBlocked,
                 PerformanceActive = _performance.LimitsActive&&_performance.AppliedConfiguration is{ } limits&&(limits.CpuEnabled||limits.GpuEnabled), PerformanceProcessPresent = _performance.HasProcess,
-                PerformanceSessionConfirmed=_performance.LimitsActive&&_performance.LastStatus is{} confirmed&&confirmed.Configuration==_performance.AppliedConfiguration&&confirmed.PowerSource==source&&
+                PerformanceSessionConfirmed=(_functionPolicies.StopAutomaticOnPerformanceFailure?_performance.LimitsActive:_performance.OwnerSessionConfirmed)&&_performance.LastStatus is{} confirmed&&confirmed.Configuration==_performance.AppliedConfiguration&&confirmed.PowerSource==source&&
                     PerformanceRetainedSession.MatchesJournals(confirmed,new(confirmed.CpuSession,confirmed.GpuSession)),
                 PerformanceUpdating = _performanceUpdating,
                 LifecycleReleaseConfirmationReady=_performanceLifecycleBlocked&&_fanGuardian?.HasCompletedRelease==true,

@@ -32,7 +32,6 @@ internal sealed partial class ProductForm
         if(parts[2] is "on" or "off")
         {
             var enabled=parts[2]=="on";var owner=_runtime;var profiles=Draft;
-            _startupAutomatic?.Cancel("Solicitud de función cambiada por el usuario.");
             _ = RunAsync(()=>owner is null?Task.CompletedTask:function switch
             {
                 ProductFunction.CpuLimits=>owner.SetPerformanceDomainAsync(true,enabled,profiles),

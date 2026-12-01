@@ -25,6 +25,10 @@ internal readonly record struct GuardianPowerSourceRuntimeSnapshot(
     // Preserve the historical failure in diagnostics. Only unresolved work in
     // selected domains (or the shared source) blocks the current session.
     internal string? BlockingFailure {get;init;}=Failure;
+    internal bool DomainIsolationKnown {get;init;}
+    internal string? SharedFailure {get;init;}
+    internal string? CpuFailure {get;init;}
+    internal string? GpuFailure {get;init;}
 }
 
 internal interface IGuardianPowerSourceRuntime :
@@ -153,7 +157,7 @@ internal sealed class GuardianPerformancePowerSourceRuntime :
             // GUI STATUS may recover a missed Windows notification only inside
             // the explicitly enabled session. Never retry a failed transition
             // or recreate authority after Unknown, Stop or lifecycle release.
-            if(reconcile && _active && BlockingFailureLocked is null && _coordinator is not null)
+            if(reconcile && _active && _sharedFailure is null && _coordinator is not null)
             {
                 _reconciliationSignals++;
                 ProcessSourceSignalLocked();
@@ -229,13 +233,14 @@ internal sealed class GuardianPerformancePowerSourceRuntime :
         }
     }
 
-    public void ExecuteConfigurationUpdate(Action<PerformancePowerSourceKind> update,Func<(bool Cpu,bool Gpu)>? selection=null)
+    public void ExecuteConfigurationUpdate(Action<PerformancePowerSourceKind> update,Func<(bool Cpu,bool Gpu)>? selection=null,
+        bool updateCpu=true,bool updateGpu=true)
     {
         ThrowIfDisposed();
         lock (_sync)
         {
             var observed = _reader.Read();
-            if (!_active || BlockingFailureLocked is not null || !observed.Succeeded ||
+            if (!_active || _sharedFailure is not null || updateCpu&&_cpuFailure is not null || updateGpu&&_gpuFailure is not null || !observed.Succeeded ||
                 observed.Source is not (PerformancePowerSourceKind.Ac or PerformancePowerSourceKind.Battery) || observed.Source != _lastSource)
                 throw new InvalidOperationException("Source runtime is not ready for an update; wait for confirmed stable AC/Battery.");
             var beforeCpu=_cpuEnabled;var beforeGpu=_gpuEnabled;var succeeded=false;
@@ -524,7 +529,8 @@ internal sealed class GuardianPerformancePowerSourceRuntime :
             LastStopReason:
                 _lastStopReason,
             Failure:
-                _failure){BlockingFailure=BlockingFailureLocked};
+                _failure){BlockingFailure=BlockingFailureLocked,DomainIsolationKnown=true,SharedFailure=_sharedFailure,
+                    CpuFailure=_cpuEnabled?_cpuFailure:null,GpuFailure=_gpuEnabled?_gpuFailure:null};
 
     private void ThrowIfDisposed()
     {
@@ -1015,9 +1021,14 @@ internal static class PerformanceGuardianPowerSourceRuntimeSelfTest
         var failed=runtime.CaptureStatus(s=>s,true);var reads=reader.Reads;
         Require(failed.Failure is not null&&cpu.Calls==1&&gpu.Calls==1,"Partial failure was hidden by status capture.");
         gpu.ThrowOnCall=false;reader.Source=PerformancePowerSourceKind.Ac;var retained=runtime.CaptureStatus(s=>s,true);
-        Require(retained.Failure==failed.Failure&&reader.Reads==reads&&cpu.Calls==1&&gpu.Calls==1,
+        Require(retained.Failure==failed.Failure&&reader.Reads==reads+1&&cpu.Calls==2&&gpu.Calls==1,
             "Status retried a failed transition or erased native failure evidence.");
-        output.WriteLine("PASS source status partial failure: no retry, no evidence clearing, no fabricated combined success.");
+        int updates=0;
+        ((IGuardianConfigurationRuntime)runtime).ExecuteConfigurationUpdate(_=>updates++,null,updateCpu:true,updateGpu:false);
+        try{((IGuardianConfigurationRuntime)runtime).ExecuteConfigurationUpdate(_=>updates++,null,false,true);throw new Exception("Failed GPU admitted an update.");}
+        catch(InvalidOperationException){}
+        Require(updates==1,"A local GPU failure blocked healthy CPU updates or admitted the failed domain.");
+        output.WriteLine("PASS source status partial failure: healthy peer reconciles and updates; failed domain is never replayed and evidence remains.");
     }
     private static void ReleasedFailureDoesNotBlockPeer(TextWriter output)
     {

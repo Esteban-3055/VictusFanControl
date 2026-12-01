@@ -78,9 +78,9 @@ internal sealed class Hp8C40CtgpControl
         }
         var adapter = Send(0x28, [0, 0, 0, 0], 128);
         if (adapter.Length < 2 || adapter[0] + 256 * adapter[1] != 200)
-            throw new InvalidOperationException("cTGP requiere el cargador HP de 200 W validado en cada nueva activación.");
+            throw new CtgpQualificationRejectedException("cTGP requiere el cargador HP de 200 W validado en cada nueva activación.");
         if (!Read().SequenceEqual(new byte[] { 0, 1, 1, 0 }))
-            throw new InvalidOperationException("La política HP inicial difiere de la calificada; cTGP no se modifica.");
+            throw new CtgpQualificationRejectedException("La política HP inicial difiere de la calificada; cTGP no se modifica.");
         _persistIntent(); // Durable before the setter; a failure prevents dispatch.
         _owned = true; // A rejected/throwing native call may still have changed policy.
         if (!_ac()) throw new InvalidOperationException("La fuente cambió antes de activar cTGP.");

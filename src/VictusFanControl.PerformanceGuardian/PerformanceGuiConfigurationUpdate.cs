@@ -4,7 +4,8 @@ namespace VictusFanControl.PerformanceGuardian;
 
 internal interface IGuardianConfigurationRuntime
 {
-    void ExecuteConfigurationUpdate(Action<PerformancePowerSourceKind> update,Func<(bool Cpu,bool Gpu)>? selection=null);
+    void ExecuteConfigurationUpdate(Action<PerformancePowerSourceKind> update,Func<(bool Cpu,bool Gpu)>? selection=null,
+        bool updateCpu=true,bool updateGpu=true);
     void ExecuteDomainRelease(Action release,Func<(bool Cpu,bool Gpu)> selection);
 }
 
@@ -31,15 +32,16 @@ internal sealed class ConfiguredGuiPerformanceDomains(IGuardianDomainLifecycle i
     public void UpdateConfiguration(PerformanceGuiSessionConfiguration next,PerformancePowerSourceKind source)
     {
         next.Validate();
+        var changed=Configuration.ChangedDomains(next);
         if(source is not (PerformancePowerSourceKind.Ac or PerformancePowerSourceKind.Battery)||
             next.CpuEnabled!=Configuration.CpuEnabled||next.GpuEnabled!=Configuration.GpuEnabled||
-            Configuration.CpuEnabled&&Snapshot.CpuState!="Active"||Configuration.GpuEnabled&&Snapshot.GpuState!="ActiveUnverified")
+            changed.Cpu&&Configuration.CpuEnabled&&Snapshot.CpuState!="Active"||changed.Gpu&&Configuration.GpuEnabled&&Snapshot.GpuState!="ActiveUnverified")
             throw new InvalidOperationException("Update requires unchanged domains, live ownership and a known source.");
         var failures=new List<Exception>();
         if(!Configuration.CpuEnabled) Configuration=Configuration with{AcPl1Watts=next.AcPl1Watts,AcPl2Watts=next.AcPl2Watts,
             BatteryPl1Watts=next.BatteryPl1Watts,BatteryPl2Watts=next.BatteryPl2Watts};
         if(!Configuration.GpuEnabled) Configuration=Configuration with{AcGpuMaximumMHz=next.AcGpuMaximumMHz,BatteryGpuMaximumMHz=next.BatteryGpuMaximumMHz};
-        if(Configuration.CpuEnabled)
+        if(Configuration.CpuEnabled&&changed.Cpu)
         {
             try
             {
@@ -50,7 +52,7 @@ internal sealed class ConfiguredGuiPerformanceDomains(IGuardianDomainLifecycle i
             }
             catch(Exception ex){failures.Add(new InvalidOperationException("CPU: "+ex.Message,ex));}
         }
-        if(Configuration.GpuEnabled)
+        if(Configuration.GpuEnabled&&changed.Gpu)
         {
             try
             {

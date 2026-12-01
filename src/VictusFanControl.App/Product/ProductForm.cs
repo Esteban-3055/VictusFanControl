@@ -730,7 +730,7 @@ internal sealed partial class ProductForm : Form
         var wasDisplayOff=_displayOff;
         if(code==4||code==0x8013&&display==0)_updateLifecycleBoundary++;
         if(code==0x8013&&display==0)_displayOff=true;
-        else if(code==0x8013&&display==1)_displayOff=false;
+        else if(code==0x8013&&display is 1 or 2)_displayOff=false;
         if(_restarting)
         {
             if(code==4||code==0x8013&&display==0)_restartLifecycleInterrupted=true;
@@ -742,7 +742,7 @@ internal sealed partial class ProductForm : Form
         if(code==0x8013)
         {
             if(display==0&&!wasDisplayOff){_displayOff=true;FencePowerBoundary("SESSION_DISPLAY_STATUS/Off");return QueueLifecycleRelease("Display Off lifecycle");}
-            if(display==1&&wasDisplayOff){_displayOff=false;return ResumeAfterReleaseAsync();}
+            if(display is 1 or 2&&wasDisplayOff){_displayOff=false;return ResumeAfterReleaseAsync();}
         }
         else if(code==4){FencePowerBoundary("PBT_APMSUSPEND");return QueueLifecycleRelease("System suspend");}
         else if(code is 6 or 7 or 18){if(!_displayOff)return ResumeAfterReleaseAsync();}
