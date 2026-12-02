@@ -11,7 +11,7 @@ import shutil
 import zipfile
 
 
-VERSION = "1.15.5"
+VERSION = "1.15.6"
 TARGET = "HP-8C40-9D0R1LA-F18"
 MANIFEST = "PRODUCT-GUI-MANIFEST.json"
 
@@ -28,12 +28,15 @@ def main():
     parser.add_argument("--payload", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-head", required=True)
-    parser.add_argument("--build-run-id", type=int, required=True)
+    build = parser.add_mutually_exclusive_group(required=True)
+    build.add_argument("--build-run-id", type=int)
+    build.add_argument("--local", action="store_true", help="Verify a local candidate without claiming a GitHub Actions run.")
     parser.add_argument("--repository", default="Esteban-3055/VictusFanControl")
     parser.add_argument("--checks-json", type=Path)
     args = parser.parse_args()
     require(re.fullmatch(r"[0-9a-f]{40}", args.source_head), "Invalid source commit")
-    require(args.build_run_id > 0, "Invalid build run")
+    require(args.local or args.build_run_id > 0, "Invalid build run")
+    require(not args.local or not args.checks_json, "Local candidates cannot claim GitHub publication checks")
     require(args.repository == "Esteban-3055/VictusFanControl", "Unexpected repository")
     root = args.payload.resolve(strict=True)
     require(not any(p.is_symlink() for p in root.rglob("*")), "Payload contains symlinks")
@@ -148,14 +151,17 @@ def main():
     provenance = {
         "schemaVersion": 1, "version": VERSION, "target": TARGET, "channel": "preview",
         "repository": args.repository, "sourceHead": args.source_head,
-        "buildRunId": args.build_run_id,
-        "buildUrl": f"https://github.com/{args.repository}/actions/runs/{args.build_run_id}",
         "asset": archive.name, "size": archive.stat().st_size, "sha256": digest,
         "manifestSha256": hashlib.sha256((root / MANIFEST).read_bytes()).hexdigest(),
         "payloadFiles": len(expected), "physicalPassClaimed": False,
         "remainingPhysicalChecks": contract["remainingPhysicalChecks"],
         "evidenceLimits": contract["evidenceLimits"],
     }
+    if args.local:
+        provenance["buildOrigin"] = "local"
+    else:
+        provenance["buildRunId"] = args.build_run_id
+        provenance["buildUrl"] = f"https://github.com/{args.repository}/actions/runs/{args.build_run_id}"
     if args.checks_json:
         checks = json.loads(args.checks_json.read_text(encoding="utf-8"))["workflow_runs"]
         evidence = []

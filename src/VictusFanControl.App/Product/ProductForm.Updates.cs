@@ -227,6 +227,8 @@ internal sealed partial class ProductForm
                 Failure = "Actualización detenida: " + ex.Message + " El instalador descargado se conserva." };
             UpdateTray(_canvas.State);
             _canvas.RestartAvailable = true; _canvas.Busy = false;
+            if (!_closing && !_exitRequested && !_systemSuspended && _externalCooling is { } cooling)
+                await ExternalCoolingOperationAsync(cooling.ResumeAsync);
             throw;
         }
         finally

@@ -43,7 +43,16 @@ internal static partial class ProductGuiSelfTest
                     retryRuntimeFactory:_=>{failedCreated++;return Task.FromResult<IProductRuntime>(new RecordingRuntime());});
                 form.Show();Application.DoEvents();failedOld.Publish(Blocked());var retry=form.RetryAutomaticAsync();PumpUntil(()=>failedOld.Disposals==1,"Failure fixture cleanup did not begin.");
                 if(suspend)form.HandlePowerEventAsync(4).GetAwaiter().GetResult();failedOld.DisposeGate.SetResult();PumpUntil(()=>retry.IsCompleted,"Failed retry hung.");
-                require(failedCreated==0&&form.Canvas.State.LifecycleBlocked&&!form.Canvas.AutomaticRetryAvailable,"Failed release/suspension recreated control.");
+                require(failedCreated==0&&form.Canvas.State.LifecycleBlocked&&form.Canvas.AutomaticRetryAvailable==suspend,
+                    "Only a confirmed release interrupted by suspend should leave a retry available.");
+                if(suspend)
+                {
+                    CompleteGuiTask(form.RetryAutomaticAsync(),"Retry while suspended hung.");
+                    require(failedCreated==0,"Retry opened a controller before wake.");
+                    CompleteGuiTask(form.HandlePowerEventAsync(18),"Wake after clean release hung.");
+                    CompleteGuiTask(form.RetryAutomaticAsync(),"Explicit retry after wake hung.");
+                    require(failedCreated==1,"Wake did not permit an explicit retry after confirmed release.");
+                }
                 var exit=form.RequestExitAsync();PumpUntil(()=>exit.IsCompleted,"Failed retry could not exit.");require(failedOld.Disposals==1,"Failed retry disposed twice.");
             }
             {

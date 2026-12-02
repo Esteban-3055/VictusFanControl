@@ -88,8 +88,13 @@ internal static partial class WmiSharedGuardianSelfTest
                 !raw.FanReplyMatches(reply with{FanSession=Guid.NewGuid()},reply.Id,owner,folder,true,true)&&
                 !raw.FanReplyMatches(reply with{Utc=DateTimeOffset.UtcNow.AddSeconds(10)},reply.Id,owner,folder,true,true)&&
                 !raw.FanReplyMatches(reply with{Utc=DateTimeOffset.UtcNow.AddSeconds(-6)},reply.Id,owner,folder,true,true)&&
-                !raw.FanReplyMatches(reply with{Ctgp=reply.Ctgp with{Managed=true}},reply.Id,owner,folder,true,true)&&
+                !raw.FanReplyMatches(reply with{Ctgp=reply.Ctgp! with{Managed=true}},reply.Id,owner,folder,true,true)&&
                 !raw.FanReplyMatches(reply with{ReleaseRequestAccepted=false},reply.Id,owner,folder,true,true),"Fan receipt admitted foreign, stale, owned or incomplete evidence.");
+            var fanOnly = reply with { Ctgp = null };
+            Require(!raw.FanReplyMatches(fanOnly,reply.Id,owner,folder,true,true)&&
+                raw.FanReplyMatches(fanOnly,reply.Id,owner,folder,true,false)&&
+                !raw.FanReplyMatches(fanOnly with { FanSession = Guid.NewGuid() },reply.Id,owner,folder,true,false),
+                "Standalone fan evidence must require exact identity and must not admit a live handoff.");
             var marker=Path.Combine(folder,"native-inflight.json");File.WriteAllText(marker,"fixture uncertainty");
             try{Require(!raw.FanReplyMatches(reply,reply.Id,owner,folder,true,true),"Pending native work was ignored.");}finally{File.Delete(marker);}
         }

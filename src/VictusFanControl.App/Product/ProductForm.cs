@@ -733,7 +733,15 @@ internal sealed partial class ProductForm : Form
         else if(code==0x8013&&display is 1 or 2)_displayOff=false;
         if(_restarting)
         {
-            if(code==4||code==0x8013&&display==0)_restartLifecycleInterrupted=true;
+            if(code==4||code==0x8013&&display==0)
+            {
+                _restartLifecycleInterrupted=true;
+                if (_readingAutomaticRecoveryInventory && !_closing && _runtime is not null)
+                {
+                    FencePowerBoundary("Power boundary during recovery inventory");
+                    return QueueLifecycleRelease("Power boundary during recovery inventory");
+                }
+            }
             // Cleanup owns the old runtime now; do not queue release/resume against a disposed service.
             return Task.CompletedTask;
         }

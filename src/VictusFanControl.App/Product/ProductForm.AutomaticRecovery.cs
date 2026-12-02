@@ -7,6 +7,7 @@ internal sealed partial class ProductForm
 {
     private readonly ProductAutomaticRecovery _automaticRecovery;
     private bool _recoveryAtStartup, _recoveryResumeCancelled, _automaticRecoveryResumeSuppressed;
+    private bool _readingAutomaticRecoveryInventory;
 
     internal void TryAutomaticRecovery(long? clock = null)
     {
@@ -43,6 +44,7 @@ internal sealed partial class ProductForm
         if (!_automaticRecovery.TakeRequest(_canvas.State, now)) return;
         _recoveryResumeCancelled = _automaticRecoveryResumeSuppressed;
         _restarting = true; _restartLifecycleInterrupted = false; _canvas.Busy = true;
+        _readingAutomaticRecoveryInventory = true;
         // Reserve the operation before the first background inventory read; exit drains this same task.
         _recoveryTask = RecoverInBackgroundAsync(preferences, resume, _canvas.State.PerformanceRecovery!);
     }
@@ -50,7 +52,13 @@ internal sealed partial class ProductForm
     private async Task RecoverIndependentFanSessionAsync(ProductProfiles preferences,bool resume)
     {
         await Task.Yield(); // Reserve the recovery task before a synchronous refusal can finish.
-        try{await RetryAutomaticAsync(applyProtections:true,unattended:true,preferences:preferences,resumeAutomatic:resume);}
+        try
+        {
+            var retry = RetryAutomaticAsync(applyProtections:true,unattended:true,preferences:preferences,resumeAutomatic:resume);
+            if (_automaticRetryTask is null && !_canvas.State.SharedWmiRecoveryPending)
+                _automaticRecovery.DeferSessionPreparation();
+            await retry;
+        }
         finally{_recoveryTask=null;}
     }
 
@@ -79,6 +87,7 @@ internal sealed partial class ProductForm
                 // Another normal cleanup can resolve the startup records while
                 // waiting. Still drain our owner and verify absence again before
                 // opening a fresh runtime; never call the recovery writer here.
+                _readingAutomaticRecoveryInventory = false;
                 await ForceSessionRecoveryCoreAsync(preferences, resume, selected);
                 return;
             }
@@ -87,6 +96,7 @@ internal sealed partial class ProductForm
                 throw new IOException("Los registros cambiaron durante la espera; no se recuperó otra sesión.");
             if (selected.Fans?.Any(r => !r.Recoverable) == true)
                 throw new IOException("Registro inválido o de propiedad incierta; conserva el diagnóstico.");
+            _readingAutomaticRecoveryInventory = false;
             await ForceSessionRecoveryCoreAsync(preferences, resume, selected);
         }
         catch (Exception ex)
@@ -103,13 +113,18 @@ internal sealed partial class ProductForm
         }
         finally
         {
+            var reconcilePower = _readingAutomaticRecoveryInventory && _restartLifecycleInterrupted && _runtime is not null;
+            if (reconcilePower) await ObservePowerTaskAsync(_lifecycleRelease);
             await RecoveryUiAsync(() =>
             {
+                _readingAutomaticRecoveryInventory = false;
                 _restarting = false; _recoveryTask = null; _canvas.Busy = _pendingCommands > 0;
                 _automaticRecovery.AbandonInventoryRead();
                 if (!_closing) { _presentationTimer.Start(); TryStartupAutomatic(); }
                 _canvas.Invalidate();
             });
+            if (reconcilePower && !_closing && !_exitRequested && !_systemSuspended && !_displayOff)
+                await ResumeAfterReleaseAsync();
         }
     }
 

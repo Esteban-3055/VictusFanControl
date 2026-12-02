@@ -5,6 +5,8 @@ using VictusFanControl.Performance;
 
 namespace VictusFanControl.App;
 
+internal sealed class PerformanceRequestSupersededException() : OperationCanceledException("La solicitud CPU/GPU cambió antes de enviarse.");
+
 internal sealed class PerformanceGuardianClient
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -68,12 +70,13 @@ internal sealed class PerformanceGuardianClient
         _recoveryPreview = recoveryPreview ?? (()=>PerformanceRecoveryPreview.Read(PerformanceRecoveryPreview.DirectoryPath));
     }
 
-    internal async Task<PerformanceGuardianResponse> EnableAsync(PerformanceGuiSessionConfiguration configuration)
+    internal async Task<PerformanceGuardianResponse> EnableAsync(PerformanceGuiSessionConfiguration configuration, Action? ensureCurrent = null)
     {
         configuration.Validate();
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
+            ensureCurrent?.Invoke();
             if (_process is not null || DrainedGpuSession is not null) throw new InvalidOperationException("Libera y recupera la sesión anterior antes de aplicar otra configuración.");
             var recovery=_recoveryPreview();
             if(recovery.Pending)throw new InvalidOperationException(recovery.Detail);
@@ -99,7 +102,7 @@ internal sealed class PerformanceGuardianClient
             if(_process.HasExited)throw StoppedException();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await ConnectAsync(timeout.Token).ConfigureAwait(false);
-            LastStatus = await SendAsync(PerformanceGuardianProtocol.EnableSession, configuration, timeout.Token).ConfigureAwait(false);
+            LastStatus = await SendAsync(PerformanceGuardianProtocol.EnableSession, configuration, timeout.Token, beforeWrite:ensureCurrent).ConfigureAwait(false);
             if (!LastStatus.Ok) throw new InvalidOperationException(LastStatus.Code + ": " + LastStatus.Message);
             AppliedConfiguration = configuration;
             return LastStatus;
@@ -115,13 +118,14 @@ internal sealed class PerformanceGuardianClient
     }
 
     internal async Task<PerformanceGuardianResponse> UpdateAsync(PerformanceGuiSessionConfiguration configuration,
-        Func<CancellationToken,Task>? beforeSend = null)
+        Func<CancellationToken,Task>? beforeSend = null, Action? ensureCurrent = null)
     {
         configuration.Validate();
         using var admission = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await _gate.WaitAsync(admission.Token).ConfigureAwait(false);
         try
         {
+            ensureCurrent?.Invoke();
             if (_process is null || _process.HasExited || !CanUpdateConfiguration(configuration) || AppliedConfiguration is null)
                 throw new InvalidOperationException("Actualizar requiere la misma sesión sana y una selección CPU/GPU confirmada.");
             // A pending STATUS owns the transport only, not a performance update.
@@ -132,8 +136,11 @@ internal sealed class PerformanceGuardianClient
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             if (_pipe is null || !_pipe.IsConnected) await ConnectAsync(timeout.Token).ConfigureAwait(false);
             var previous=AppliedConfiguration;
-            LastStatus = null;
-            LastStatus = await SendAsync(PerformanceGuardianProtocol.UpdateConfiguration, configuration, timeout.Token).ConfigureAwait(false);
+            LastStatus = await SendAsync(PerformanceGuardianProtocol.UpdateConfiguration, configuration, timeout.Token, beforeWrite:() =>
+            {
+                ensureCurrent?.Invoke();
+                LastStatus = null;
+            }).ConfigureAwait(false);
             CaptureConfiguration(LastStatus);
             if (!LastStatus.Ok || AppliedConfiguration != configuration || !SessionAvailable ||
                 !ProductPerformanceUpdate.RequestedDomainsReady(previous,configuration,LastStatus))
@@ -347,7 +354,7 @@ internal sealed class PerformanceGuardianClient
     }
 
     private async Task<PerformanceGuardianResponse> SendAsync(string type, PerformanceGuiSessionConfiguration? configuration, CancellationToken token,
-        bool? releaseCpu=null,bool? releaseGpu=null)
+        bool? releaseCpu=null,bool? releaseGpu=null,Action? beforeWrite=null)
     {
         var request = new PerformanceGuardianRequest(PerformanceGuardianProtocol.Version, Guid.NewGuid(), CpuPowerProductDefaults.TargetProfileId,
             _nonce, type, type == PerformanceGuardianProtocol.Hello ? _ownerPid : null,
@@ -355,6 +362,7 @@ internal sealed class PerformanceGuardianClient
             type==PerformanceGuardianProtocol.ReleaseDomains?releaseCpu:configuration?.CpuEnabled,
             type==PerformanceGuardianProtocol.ReleaseDomains?releaseGpu:configuration?.GpuEnabled,
             type == PerformanceGuardianProtocol.UpdateConfiguration ? configuration : null);
+        beforeWrite?.Invoke();
         await PerformanceGuardianCodec.WriteRequestAsync(_pipe!, request, token).ConfigureAwait(false);
         var response = await PerformanceGuardianCodec.ReadResponseAsync(_pipe!, token).ConfigureAwait(false)
             ?? throw new EndOfStreamException("Guardian cerró la conexión.");

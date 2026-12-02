@@ -274,7 +274,7 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
             {
                 EnsureAlive();Heartbeat();
                 var reply=CtgpPublication.TryRead<WmiFanDomainReply>(Path.Combine(directory,"fan-domain-reply.json"));
-                if(reply?.Id==command.Id)
+                if(reply?.Id==command.Id && reply.Ctgp is not null)
                 {
                     var child=_child!;
                     if(!FanReplyMatches(reply,command.Id,child,directory,hadIntent,requireFresh:true))
@@ -301,11 +301,12 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
         var now=DateTimeOffset.UtcNow;
         // A refused, unowned cTGP selection is diagnostic evidence, not fan ownership.
         // Owned/active failures still require shared-resource recovery.
-        var policySafe=reply.Ctgp is{} policy&&(policy.Failure is null||!policy.Active&&!policy.Managed&&policy.State=="RecoveryRequired");
+        var policySafe=!requireFresh||reply.Ctgp is{} policy&&policy.FreshAt(now)&&
+            (policy.Failure is null||!policy.Active&&!policy.Managed&&policy.State=="RecoveryRequired");
         return policySafe&&reply.SchemaVersion==1&&reply.Id==commandId&&reply.FanSession==_fanSession&&reply.OwnerPid==_ownerPid&&reply.OwnerStartUtcTicks==_ownerStart&&
             reply.GuardianPid==child.Id&&reply.GuardianStartUtcTicks==child.StartTime.ToUniversalTime().Ticks&&reply.TargetProfileId==Hp8C40TargetProfile.Instance.Id&&
             string.Equals(reply.SessionDirectory,directory,StringComparison.OrdinalIgnoreCase)&&reply.FanReleased&&reply.NativeComplete&&now>=reply.Utc&&
-            (!requireFresh||now-reply.Utc<=TimeSpan.FromSeconds(5)&&reply.Ctgp.FreshAt(now))&&
+            (!requireFresh||now-reply.Utc<=TimeSpan.FromSeconds(5))&&
             (!hadIntent||reply.ReleaseRequestAccepted&&reply.LegacyDefaultRequestAccepted)&&
             !new[]{"write-intent.json","native-inflight.json","native-uncertain.signal"}.Any(name=>File.Exists(Path.Combine(directory,name)));
     }

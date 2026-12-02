@@ -164,17 +164,22 @@ internal static class WmiFanGuiGuardianHost
                             },_=>throw new InvalidOperationException("El supervisor solo puede liberar ventiladores."));
                             recovery.Recover();
                             if(!fanAccepted||!defaultAccepted)throw new IOException("HP no aceptó la liberación de ventiladores.");
-                            // The accepted fan release must not be replayed if a
-                            // subsequent independent policy observation fails.
-                            File.Delete(intentPath);
                         }
                         if(File.Exists(Path.Combine(directory,"native-inflight.json"))||File.Exists(Path.Combine(directory,"native-uncertain.signal")))
                             throw new IOException("Resultado nativo incierto; no se acredita la liberación.");
-                        ctgp.Observe();lastCtgpConfirmation=clock.Elapsed;PublishCtgp();
                         using var child=Process.GetCurrentProcess();
-                        WmiFanExperiment.WriteJson(Path.Combine(directory,"fan-domain-reply.json"),new WmiFanDomainReply(1,fanCommand.Id,
+                        var replyPath = Path.Combine(directory, "fan-domain-reply.json");
+                        var receipt = new WmiFanDomainReply(1,fanCommand.Id,
                             fanCommand.FanSession,ownerPid,ownerStart,child.Id,child.StartTime.ToUniversalTime().Ticks,
-                            Hp8C40TargetProfile.Instance.Id,directory,true,fanAccepted,defaultAccepted,true,ctgp.Status,DateTimeOffset.UtcNow));
+                            Hp8C40TargetProfile.Instance.Id,directory,true,fanAccepted,defaultAccepted,true,null,DateTimeOffset.UtcNow);
+                        // Record this exact fan release before dropping its intent.
+                        // A live handoff still requires a fresh cTGP observation.
+                        WmiFanExperiment.WriteJson(replyPath, receipt);
+                        if (fanAccepted && defaultAccepted) File.Delete(intentPath);
+                        try { ctgp.Observe(); }
+                        catch (Exception ex) { ctgp.Fail(ex, "Observe"); PublishCtgp(); throw; }
+                        lastCtgpConfirmation=clock.Elapsed;PublishCtgp();
+                        WmiFanExperiment.WriteJson(replyPath, receipt with { Ctgp = ctgp.Status, Utc = DateTimeOffset.UtcNow });
                     }
                 }
                 var commandPath = Path.Combine(directory, "ctgp-command.json");

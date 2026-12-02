@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.15.6 (preview)
+
+- Preserve the exact fan release receipt when cTGP verification fails and retain the reason for cTGP recovery.
+- Honor Firmware during Automatic recovery, return unused retry reservations and reconcile power events during recovery inventory reads.
+- Allow an explicit Automatic retry after wake when the previous release was confirmed.
+- Recheck CPU/GPU requests before sending a queued activation and resume the external cooling connection after a cancelled update.
+
 ## v1.15.5 (preview)
 
 - Keep independent fan recovery and healthy CPU/GPU updates available after a scoped domain failure, preserving exact owner/journal, lifecycle and shared-uncertainty checks.

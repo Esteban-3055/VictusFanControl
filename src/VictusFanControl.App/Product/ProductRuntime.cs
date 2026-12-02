@@ -921,7 +921,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         catch(Exception error){RecordRequestedPerformanceFailures(before,requested,error);throw;}
         finally{Publish();}
     });
-    private async Task ApplyPerformanceConfigurationAsync(PerformanceGuiSessionConfiguration configuration)
+    private async Task ApplyPerformanceConfigurationAsync(PerformanceGuiSessionConfiguration configuration, Action? ensureCurrent = null)
     {
         configuration.Validate();
         if (_performance.HasProcess)
@@ -933,14 +933,22 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
                 if(releaseCpu||releaseGpu)await ReleasePerformanceDomainsAsync(releaseCpu,releaseGpu,clearRequest:false);
                 if(_performance.AppliedConfiguration==configuration)return;
             }
-            await UpdatePerformanceAsync(configuration);
+            await UpdatePerformanceAsync(configuration, ensureCurrent);
             return;
         }
         if (_target != Hp8C40TargetProfile.Instance || !PerformanceAdmissionPermitted(_closing,_performanceLifecycleBlocked,false,_worker.StateMachine.State,_fans.Authority) ||
             _automaticActivation.Pending||_powerSource.Read().Source is not(PerformancePowerSourceKind.Ac or PerformancePowerSourceKind.Battery)||
             !ProductPerformanceUpdate.HasIndependentTelemetry(_snapshot,DateTimeOffset.UtcNow,null,configuration))
             throw new InvalidOperationException("Aplicar requiere fuente confirmada, sensores propios vigentes y ninguna suspensión o cierre pendiente.");
-        _requestedPerformance = configuration; Publish("Aplicando CPU/GPU…"); await _performance.EnableAsync(configuration);
+        _requestedPerformance = configuration;
+        Publish("Aplicando CPU/GPU…");
+        try { await _performance.EnableAsync(configuration, ensureCurrent); }
+        catch (PerformanceRequestSupersededException)
+        {
+            // Only this new, as yet unconfigured owner can have been launched here.
+            if (_performance.HasProcess) await _performance.CloseAsync();
+            throw;
+        }
         await FanCommandAsync(()=>
         {
             ReconcilePerformanceForResume();
@@ -950,7 +958,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         });
         Publish("Sesión de rendimiento aplicada. GPU: solicitud aceptada; rango independiente no verificable.");
     }
-    private async Task UpdatePerformanceAsync(PerformanceGuiSessionConfiguration configuration)
+    private async Task UpdatePerformanceAsync(PerformanceGuiSessionConfiguration configuration, Action? ensureCurrent = null)
     {
         var started=false;
         try
@@ -975,7 +983,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
                     {automaticSessionId=_automaticSessionId,previous=old,requested=configuration,remainingSeconds=_automaticReview?.RemainingSeconds}));
                 Publish("Actualizando CPU/GPU en la misma sesión…");
                 return Task.CompletedTask;
-            }));
+            }), ensureCurrent);
             if(!started)return;
             await FanCommandAsync(() =>
             {
@@ -999,6 +1007,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
                 return Task.CompletedTask;
             });
         }
+        catch(PerformanceRequestSupersededException) { throw; }
         catch(Exception ex)
         {
             if(!started)
@@ -1070,7 +1079,10 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
             if(!PerformancePhaseReady(_performance.AppliedConfiguration,next)||_powerSource.Read().Source is not(PerformancePowerSourceKind.Ac or PerformancePowerSourceKind.Battery)||
                 !ProductPerformanceUpdate.HasIndependentTelemetry(_snapshot,DateTimeOffset.UtcNow,_performance.AppliedConfiguration,next))
             {Publish("Solicitud conservada; esperando la fuente y los sensores propios de la función.");return;}
-            try{await ApplyPerformanceConfigurationAsync(next);}catch(Exception error){RecordFunctionFailure(function,error);throw;}
+            var ensureCurrent = PerformanceFunctionAdmission(function);
+            try{await ApplyPerformanceConfigurationAsync(next, ensureCurrent);}
+            catch(PerformanceRequestSupersededException){return;}
+            catch(Exception error){RecordFunctionFailure(function,error);throw;}
             if(cpu?_performance.LastStatus?.CpuState!="Active":_performance.LastStatus?.GpuState!="ActiveUnverified")
                 throw new InvalidOperationException("El dominio solicitado no confirmó actividad; libera o recupera su sesión antes de reactivarlo.");
             });
@@ -1218,7 +1230,9 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
                         if(PerformancePhaseReady(_performance.AppliedConfiguration,candidate)&&(!_performance.HasProcess||_performance.SessionAvailable)&&_powerSource.Read().Source is PerformancePowerSourceKind.Ac or PerformancePowerSourceKind.Battery&&
                             ProductPerformanceUpdate.HasIndependentTelemetry(_snapshot,DateTimeOffset.UtcNow,_performance.AppliedConfiguration,candidate))
                         {
-                            try{await ApplyPerformanceConfigurationAsync(candidate);Retry(function).Succeeded(FunctionRecoveryClock());}
+                            var ensureCurrent = PerformanceFunctionAdmission(function);
+                            try{await ApplyPerformanceConfigurationAsync(candidate, ensureCurrent);Retry(function).Succeeded(FunctionRecoveryClock());}
+                            catch(PerformanceRequestSupersededException){}
                             catch(Exception error){RecordFunctionFailure(function,error);Publish("Una función espera recuperación; las demás continúan.",error.Message);}
                         }
                     }

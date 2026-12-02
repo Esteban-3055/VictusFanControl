@@ -66,6 +66,7 @@ internal sealed partial class ProductForm
             _canvas.Notice="Automático espera la confirmación CPU/GPU. Se conservan los controles independientes; revisa o apaga el dominio que requiera recuperación.";
             _canvas.Invalidate();return Task.CompletedTask;
         }
+        if (!unattended) _automaticRecoveryResumeSuppressed = false;
         return _automaticRetryTask=RetryAutomaticCoreAsync(unattended,preferences,resumeAutomatic);
     }
     private async Task RetryAutomaticCoreAsync(bool unattended,ProductProfiles? requestedPreferences,bool resumeAutomatic)
@@ -75,7 +76,9 @@ internal sealed partial class ProductForm
         _presentationTimer.Stop();_startupAutomatic?.Cancel(retryReason);
         var before=_canvas.State;
         var retiringRuntime=_runtime??_shutdownRuntimeOwner;
-        var releasedRuntime=retiringRuntime as ProductRuntime;
+        var mayRetainOwner = _runtime is IProductFanRetry || _runtimeShutdownPreservesPerformance;
+        var releasedRuntime=mayRetainOwner ? retiringRuntime as ProductRuntime : null;
+        var releaseVerified = false;
         // Reserve the coordinator task before synchronous cleanup/factory fixtures
         // can finish and clear the reservation.
         await Task.Yield();
@@ -87,12 +90,13 @@ internal sealed partial class ProductForm
             // Replace the fan controller/worker after drainage. The separate
             // CPU/GPU owner may continue only with fresh, exact session proof.
             await ShutdownRuntimeAsync(confirmLateReadDrain:true,fanRetry:true);_recoveryEpisode.ConfirmOwnerReleased();
-            if(retiringRuntime is IProductFanRetry retained)
+            if(mayRetainOwner && retiringRuntime is IProductFanRetry retained)
             {
                 await retained.VerifyRetainedPerformanceAsync();
                 if(!_isolatedRuntime)retained.EnsureFanRetryInventoryClear();
             }
             else if(!_isolatedRuntime)ProductSessionRestart.EnsureNoRecoveryRecords();
+            releaseVerified = true;
             if(_closing||_exitRequested)return;
             if(_displayOff||_restartLifecycleInterrupted)throw new IOException("Reintento cancelado por suspensión o pantalla apagada.");
             var diagnostic=Path.Combine(_restartDirectory??AppLog.SessionDirectory,"diagnostic-before-automatic-retry-"+Guid.NewGuid().ToString("N")+".zip");
@@ -124,6 +128,7 @@ internal sealed partial class ProductForm
                 throw new IOException("Reintento cancelado durante la preparación. El nuevo controlador quedó liberado.");
             }
             // Same form/log session. Frozen active preferences are used for unattended reentry; the draft stays untouched.
+            resumeAutomatic &= !_automaticRecoveryResumeSuppressed && !(_recoveryTask is not null && _recoveryResumeCancelled);
             _startupPreferences=preferences;_startupAutomatic=resumeAutomatic?
                 new(Environment.TickCount64,manualRetry:!unattended,protections:preferences.Protections,resumption:unattended):null;
             if(_requirePowerNotifications)RegisterPowerNotifications();
@@ -135,20 +140,25 @@ internal sealed partial class ProductForm
         catch(Exception ex)
         {
             DetachRuntime();
+            var retryAfterWake = releaseVerified && _restartLifecycleInterrupted &&
+                !_closing && !_exitRequested && ReferenceEquals(_shutdownRuntimeOwner,retiringRuntime) &&
+                ReferenceEquals(_runtime,retiringRuntime);
             // If construction/start failed, release any new instance before leaving it unusable.
             var keepIndependentOwner=false;
             try{keepIndependentOwner=await ProductAutomaticRecovery.CleanupFailedFanPreparationAsync(before,_runtimeShutdownPreservesPerformance,
                 ReferenceEquals(_shutdownRuntimeOwner,retiringRuntime),_closing||_exitRequested,_restartLifecycleInterrupted,()=>ShutdownRuntimeAsync());}
             catch(Exception release){AppLog.Write("Automatic retry cleanup unresolved: "+release);}
+            retryAfterWake &= _runtimeShutdown is { IsCompletedSuccessfully: true };
             _recoveryEpisode.Finish(ownerConfirmed:!keepIndependentOwner&&_runtimeShutdown is {IsCompletedSuccessfully:true});
             var failedState=_runtime?.State??before;
             var pending = _isolatedRuntime ? failedState.PerformanceRecovery : await Task.Run(() => PerformanceRecoveryPreview.Read());
             if (!unattended || pending?.Pending != true) _automaticResumption.Cancel();
             var lateReadPending=_shutdownRuntimeOwner is IProductLateReadDrain { HasPendingReadDrain:true };
-            _runtime=null;_canvas.AutomaticRetryAvailable=lateReadPending;_startupAutomatic?.Cancel("Reintento no completado.");
+            _runtime=null;_canvas.AutomaticRetryAvailable=lateReadPending||retryAfterWake;_startupAutomatic?.Cancel("Reintento no completado.");
             _canvas.State=failedState with{LifecycleBlocked=true,Runtime="Failed",Failure="No se pudo preparar Automático: "+ex.Message,PerformanceRecovery=pending,CanApplyPerformance=false,AutomaticPreparing=false};
             _canvas.Notice=_canvas.State.Failure!+(lateReadPending
                 ?" Puedes reintentar cuando termine la lectura WMI."
+                :retryAfterWake?" Puedes seleccionar Automático cuando el equipo esté activo."
                 :keepIndependentOwner?" Se conserva el supervisor independiente sin transferir su autoridad. Conserva los registros; Salir realiza el cierre global.":" Conserva los registros de recuperación y usa Salir desde la bandeja.");
             if(keepIndependentOwner)_canvas.State=_canvas.State with{CpuState="Recovering",GpuState="Recovering",CanReleasePerformance=false};
             UpdateTray(_canvas.State);

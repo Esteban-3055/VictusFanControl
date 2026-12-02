@@ -8,6 +8,17 @@ internal sealed partial class ProductRuntime
     private ProductFunctionRetry[] _functionRetries=Enumerable.Range(0,4).Select(_=>new ProductFunctionRetry()).ToArray();
     internal Func<long> FunctionRecoveryClock {get;set;}=()=>Environment.TickCount64;
     private ProductFunctionRetry Retry(ProductFunction function)=>_functionRetries[(int)function];
+    private Action PerformanceFunctionAdmission(ProductFunction function)
+    {
+        var index = (int)function;
+        var generation = Volatile.Read(ref _functionRequestGenerations[index]);
+        return () =>
+        {
+            if (generation != Volatile.Read(ref _functionRequestGenerations[index]) ||
+                !Volatile.Read(ref _functionRequests).Get(function) || _closing || _performanceLifecycleBlocked)
+                throw new PerformanceRequestSupersededException();
+        };
+    }
     private void RecordFunctionFailure(ProductFunction function,Exception error)
     {
         _functionFaults=_functionFaults.With(function,true);
@@ -45,6 +56,7 @@ internal sealed partial class ProductRuntime
         var function=cpu?ProductFunction.CpuLimits:ProductFunction.GpuClocks;
         var retry=Retry(function);
         if(!_functionRequests.Get(function)){retry.Cancel();return;}
+        var ensureCurrent = PerformanceFunctionAdmission(function);
         var values=_latestFunctionProfiles.PerformanceConfiguration();
         var candidate=_performance.AppliedConfiguration??values with{CpuEnabled=false,GpuEnabled=false};
         candidate=cpu?candidate with{CpuEnabled=true,AcPl1Watts=values.AcPl1Watts,AcPl2Watts=values.AcPl2Watts,
@@ -80,10 +92,11 @@ internal sealed partial class ProductRuntime
                     peer with{GpuEnabled=true,AcGpuMaximumMHz=values.AcGpuMaximumMHz,BatteryGpuMaximumMHz=values.BatteryGpuMaximumMHz};
             }
             if(!_functionRequests.Get(function)){retry.Cancel();return;}
-            await ApplyPerformanceConfigurationAsync(candidate);
+            await ApplyPerformanceConfigurationAsync(candidate, ensureCurrent);
             _functionFaults=_functionFaults.With(function,false);retry.Succeeded(FunctionRecoveryClock());
             Publish("Función recuperada; los demás controles conservan su sesión.");
         }
+        catch(PerformanceRequestSupersededException) { retry.Cancel(); }
         catch(Exception error)
         {
             RecordFunctionFailure(function,error);
