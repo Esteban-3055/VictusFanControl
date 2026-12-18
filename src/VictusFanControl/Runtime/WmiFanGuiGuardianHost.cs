@@ -163,6 +163,8 @@ internal static class WmiFanGuiGuardianHost
                                 return rc;
                             },_=>throw new InvalidOperationException("El supervisor solo puede liberar ventiladores."));
                             recovery.Recover();
+                            if (fixture && defaultAccepted && File.Exists(Path.Combine(directory, "fixture-reset-on-default")))
+                                fixturePolicy = [0, 1, 1, 0];
                             if(!fanAccepted||!defaultAccepted)throw new IOException("HP no aceptó la liberación de ventiladores.");
                         }
                         if(File.Exists(Path.Combine(directory,"native-inflight.json"))||File.Exists(Path.Combine(directory,"native-uncertain.signal")))
@@ -176,7 +178,11 @@ internal static class WmiFanGuiGuardianHost
                         // A live handoff still requires a fresh cTGP observation.
                         WmiFanExperiment.WriteJson(replyPath, receipt);
                         if (fanAccepted && defaultAccepted) File.Delete(intentPath);
-                        try { ctgp.Observe(); }
+                        try
+                        {
+                            if (fanAccepted && defaultAccepted) ctgp.ObserveAfterFanRelease();
+                            else ctgp.Observe();
+                        }
                         catch (Exception ex) { ctgp.Fail(ex, "Observe"); PublishCtgp(); throw; }
                         lastCtgpConfirmation=clock.Elapsed;PublishCtgp();
                         WmiFanExperiment.WriteJson(replyPath, receipt with { Ctgp = ctgp.Status, Utc = DateTimeOffset.UtcNow });

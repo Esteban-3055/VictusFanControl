@@ -317,7 +317,16 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         _worker.SnapshotProcessor = ProcessAutomaticAsync;
         if (_wmi is not null && automaticReview is null) _wmi.ProductTelemetryProvider = () => _snapshot;
         _fans.AuthorityChanged += (_, e) => { AppLog.Write("Product fan authority: " + e); Publish(e.Reason); };
-        _worker.SnapshotAvailable += (_, snapshot) => { if(!ObserveSnapshot(snapshot))return; AppLog.WriteTelemetry(snapshot); _ = EnforceAsync(); Publish(); };
+        _worker.SnapshotAvailable += (_, snapshot) =>
+        {
+            if (!ObserveSnapshot(snapshot)) return;
+            RuntimeProgressJournal.Record("Publication.Log");
+            AppLog.WriteTelemetry(snapshot);
+            RuntimeProgressJournal.Record("Publication.Safety");
+            _ = EnforceAsync();
+            RuntimeProgressJournal.Record("Publication.State");
+            Publish();
+        };
         _worker.StateMachine.StateChanged += (_, e) =>
         {
             if (!_closing && e.Current != SystemState.Healthy && (_automaticActivation.Pending || _fans.Authority == FanAuthority.Custom || _controller.Mode == AdaptiveFanProductionMode.Automatic))

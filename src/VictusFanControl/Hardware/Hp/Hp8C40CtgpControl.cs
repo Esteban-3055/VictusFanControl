@@ -20,8 +20,8 @@ internal sealed class CtgpActivationDeferredException(string reason) : IOExcepti
 internal sealed class CtgpQualificationRejectedException(string reason,Exception? inner=null) : InvalidOperationException(reason,inner);
 internal sealed class CtgpObservationReadException(Exception inner)
     : IOException("cTGP: falló la consulta de política HP ("+inner.GetType().Name+", 0x"+unchecked((uint)inner.HResult).ToString("X8")+"). "+inner.Message,inner);
-internal sealed class CtgpExternalPolicyChangedException()
-    : InvalidOperationException("Otra política cambió cTGP; se libera sin reactivarlo.");
+internal sealed class CtgpExternalPolicyChangedException(string observed = "desconocida")
+    : InvalidOperationException($"cTGP difiere de 01010100 (lectura {observed}). Origen sin confirmar. Se libera sin reactivarlo.");
 internal sealed record CtgpFailureDiagnostic(string ExceptionType,int HResult,string Operation,string Detail,string? InnerType);
 internal static class CtgpPublication
 {
@@ -39,6 +39,7 @@ internal static class CtgpPublication
 }
 internal sealed record CtgpStatus(string State, bool Active, bool Managed, string? Failure, DateTimeOffset Utc)
 {
+    public string? FanReleasePolicyTrace { get; init; }
     public string? WaitingReason { get; init; }
     public string? FailureKind { get; init; }
     public CtgpFailureDiagnostic? Diagnostic {get;init;}
@@ -91,12 +92,46 @@ internal sealed class Hp8C40CtgpControl
         SetStatus("Active", true);
     }
 
-    internal void Observe()
+    internal void Observe() => ObserveCore(false);
+
+    // Called only after BOTH fan release commands were accepted and recorded.
+    // Never delay a thermal handoff to collect a pre-release sample.
+    internal void ObserveAfterFanRelease() => ObserveCore(true);
+
+    private void ObserveCore(bool afterFanRelease)
     {
         if (!_owned) { Status = Status with { Utc = DateTimeOffset.UtcNow }; return; }
         if (!_ac()) { Restore(); SetStatus("AcOnly", false); return; }
         byte[] policy;
-        try { policy = Read(); }
+        string? trace = null;
+        try
+        {
+            policy = Read();
+            if (afterFanRelease)
+            {
+                var now = DateTimeOffset.UtcNow;
+                trace = $"last={Status.State}@{Status.Utc:O}; post={Convert.ToHexString(policy)}";
+                if (Status is { State: "Active", Active: true, Managed: true, Failure: null, WaitingReason: null }
+                    && Status.FreshAt(now) && policy.SequenceEqual(new byte[] { 0, 1, 1, 0 }))
+                {
+                    var confirmation = Read();
+                    trace += $"; confirm={Convert.ToHexString(confirmation)}";
+                    if (confirmation.SequenceEqual(policy) && _ac() && Status.FreshAt(DateTimeOffset.UtcNow))
+                    {
+                        // Already at baseline. Reconciliation must recheck intent, AC,
+                        // adapter and baseline before any future activation.
+                        _owned = false;
+                        _qualified = false;
+                        Status = new("Waiting", false, false, null, DateTimeOffset.UtcNow)
+                        {
+                            WaitingReason = "cTGP volvió al valor inicial tras liberar ventiladores. Pendiente de validación.",
+                            FanReleasePolicyTrace = trace
+                        };
+                        return;
+                    }
+                }
+            }
+        }
         catch (WmiNativeSlotBusyException ex)
         {
             // A skipped read is not evidence of a policy change. Keep the
@@ -108,9 +143,10 @@ internal sealed class Hp8C40CtgpControl
         if (!policy.SequenceEqual(new byte[] { 1, 1, 1, 0 }))
         {
             _externallyLost = true;
-            throw new CtgpExternalPolicyChangedException();
+            throw new CtgpExternalPolicyChangedException(trace ?? Convert.ToHexString(policy));
         }
         SetStatus("Active", true);
+        if (trace is not null) Status = Status with { FanReleasePolicyTrace = trace };
     }
 
     internal void Restore()

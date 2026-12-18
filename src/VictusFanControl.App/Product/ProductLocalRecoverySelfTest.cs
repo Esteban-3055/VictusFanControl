@@ -22,6 +22,8 @@ internal static partial class ProductRuntimePerformanceSelfTest
             await PendingFailureDoesNotStarvePeerAsync();
             await PartialUpdateFaultIsLocalAsync();
             ReadFailureDiagnostics();
+            await CtgpHandoffAsync(false);
+            await CtgpHandoffAsync(true);
             foreach(var manual in new[]{false,true})await CtgpLocalRecoveryAsync(manual);
             await CtgpLocalRecoveryAsync(false,cancelQueued:true);
             Console.WriteLine("PASS local recovery: linked intent survives fan-only faults; per-domain retry and peer identity; OFF wins; exact completed WMI cleanup; typed read diagnostics; no desktop or hardware IO.");
@@ -145,6 +147,30 @@ internal static partial class ProductRuntimePerformanceSelfTest
             f.Client.AppliedConfiguration is{AcPl1Watts:28,AcPl2Watts:38},"A partial GPU rejection faulted the confirmed CPU or stopped fan control.");
         Console.WriteLine("PASS partial combined update: CPU confirmation preserved; only rejected GPU enters recovery; Automatic and both owner IDs unchanged.");
     }
+    private static async Task CtgpHandoffAsync(bool cancel)
+    {
+        var client = new WmiFanGuiGuardianClient(fixture:true);
+        await using var lifetime = new ProductWmiLifetime(client,new Source()) { KeepCtgpAfterFanRelease=true };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await lifetime.SetCtgpAsync(true,true,budget.Token);
+        client.BeginFanSession();
+        client.PersistIntent(30);
+        File.WriteAllText(Path.Combine(client.SessionDirectory,"fixture-reset-on-default"),"");
+        lifetime.FenceForLifecycle();
+        var receipt = await lifetime.FanLease.ReleaseAsync(budget.Token);
+        Require(receipt.FanDomainReleased && client.Ctgp is { State:"Waiting",Managed:false,Active:false,Failure:null },
+            "The confirmed baseline reset lost the fan receipt or claimed active cTGP.");
+        await lifetime.ReconcileAsync();
+        Require(client.Ctgp?.State=="Waiting" && !lifetime.CtgpFaulted,"Lifecycle fence bypassed.");
+        lifetime.EnsureTransferAllowed();
+        if(cancel) await lifetime.SetCtgpAsync(false,false,budget.Token);
+        lifetime.ResumeAfterLifecycle();
+        await lifetime.ReconcileAsync();
+        Require(client.Ctgp?.ConfirmsSelection(!cancel,DateTimeOffset.UtcNow)==true && lifetime.CtgpWanted==!cancel,
+            "Handoff did not respect latest intent.");
+        Console.WriteLine("PASS simulated fan release and baseline reset, lifecycle fence, cTGP " + (cancel?"OFF":"reacquired"));
+    }
+
     private static async Task CtgpLocalRecoveryAsync(bool manual,bool cancelQueued=false)
     {
         var raw=new WmiFanGuiGuardianClient(fixture:true){RearmFixtureAfterCompletion=true};

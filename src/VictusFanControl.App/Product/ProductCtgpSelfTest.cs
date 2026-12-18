@@ -10,6 +10,7 @@ internal static class ProductCtgpSelfTest
 {
     internal static async Task RunAsync()
     {
+        FanHandoffChecks();
         await WmiFanHeartbeatPublicationSelfTest.RunAsync();
         await WmiFanGuardianTimingSelfTest.RunAsync();
         static void Require(bool value, string detail) { if (!value) throw new InvalidOperationException(detail); }
@@ -180,6 +181,33 @@ internal static class ProductCtgpSelfTest
         using (var held = new FileStream(statusPath, FileMode.Open, FileAccess.Read, FileShare.None))
             Require(guardian.Ctgp is null, "Sharing retry refreshed an expired observation.");
         Console.WriteLine("PASS: cTGP opt-in, fixed whitelist, AC-only lifecycle, external-policy rejection, failed restore retention, profile roundtrip, background UI renders and detached guardian fixture IPC. No hardware writes.");
+    }
+
+    internal static void FanHandoffChecks()
+    {
+        static void Check(bool ok) { if (!ok) throw new InvalidOperationException("cTGP handoff regression"); }
+        var fake = new Fake();
+        var control = fake.Create();
+        control.Apply(true);
+        control.ObserveAfterFanRelease();
+        Check(control.Status.Active && control.NeedsRestore && fake.Writes.Count == 1);
+        fake.Policy = [0,1,1,0];
+        control.ObserveAfterFanRelease();
+        Check(control.Status is { State:"Waiting", Active:false, Managed:false, Failure:null } &&
+            control.Status.FanReleasePolicyTrace?.Contains("post=00010100; confirm=00010100")==true);
+        control.Observe();
+        Check(fake.Writes.Count == 1 && !control.NeedsRestore);
+        control.Apply(true);
+        Check(control.Status.Active && fake.AdapterQueries == 2 && fake.Intents == 2 && fake.Writes.Count == 2);
+        fake.Policy = [0,0,1,0];
+        try { control.ObserveAfterFanRelease(); throw new Exception("Unknown policy admitted"); }
+        catch (CtgpExternalPolicyChangedException error) { control.Fail(error); }
+        Check(control.Status.RequiresManualRecovery && control.Status.Failure!.Contains("00000100"));
+        fake = new Fake();
+        control = fake.Create(); control.Apply(true); fake.Policy = [0,1,1,0];
+        try { control.Observe(); throw new Exception("Unrelated reset admitted"); }
+        catch (CtgpExternalPolicyChangedException error) { control.Fail(error); }
+        Check(control.Status.RequiresManualRecovery);
     }
 
     private sealed class Fake

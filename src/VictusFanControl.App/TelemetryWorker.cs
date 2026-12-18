@@ -13,6 +13,16 @@ internal sealed class TelemetryWorker : IAsyncDisposable
     private const int RecoveryAfterIncompleteSamples = 3;
     private const int GapThresholdMs = 10_000;
     private const int WatchdogIntervalMs = 500;
+    private const int ProductWatchdogMs = 5000;
+    // Reserve two seconds for the next acquisition. Normal fast cycles keep
+    // their configured pause. Never manufacture a completed sample.
+    internal static int PollDelay(int configured, long ageMs, bool product, bool pending)
+    {
+        if (pending) return 0;
+        var normal = Math.Clamp(configured, 500, 1500);
+        if (!product) return normal;
+        return (int)Math.Clamp(ProductWatchdogMs - 2000L - Math.Max(0, ageMs), 0, normal);
+    }
     private static readonly int HealthySnapshotWatchdogMs =
         checked((int)SafetyGate.MaximumTelemetryAge.TotalMilliseconds);
     private const int IdenticalSnapshotFreezeThreshold = 60;
@@ -66,6 +76,8 @@ internal sealed class TelemetryWorker : IAsyncDisposable
         {
             capturedUtc = DateTimeOffset.UtcNow,
             lastCompletedReadAgeMilliseconds = ageMilliseconds,
+            recentPhases = RuntimeProgressJournal.Capture().TakeLast(24)
+                .Select(item => new { item.Phase, ageMs = tick - item.TickMilliseconds }).ToArray(),
             workerPhase = worker.Phase,
             workerPhaseAgeMilliseconds = Math.Max(0, tick - worker.StartedAtMilliseconds),
             readerPhase = reader?.Phase,
@@ -438,6 +450,7 @@ internal sealed class TelemetryWorker : IAsyncDisposable
                 continue;
             }
 
+            var plannedDeferral = false;
             try
             {
                 var readEpoch = CurrentPowerEpoch();
@@ -460,6 +473,7 @@ internal sealed class TelemetryWorker : IAsyncDisposable
                     continue;
                 MarkProgress("DiagnosticPublicationAndHealth");
                 PublishDiagnostics();
+                MarkProgress("SnapshotHealth");
 
                 if (CheckForFrozenSnapshot(snapshot))
                 {
@@ -480,6 +494,7 @@ internal sealed class TelemetryWorker : IAsyncDisposable
                 // Only the native admission denial captured during an explicit GUI release is expected.
                 // Do not renew any acquisition/health clock. The unchanged watchdog still detects a real gap.
                 Log("Planned GUI fan release deferred one WMI read; acquisition age unchanged.");
+                plannedDeferral = true;
             }
             catch (Exception ex)
             {
@@ -492,8 +507,10 @@ internal sealed class TelemetryWorker : IAsyncDisposable
             }
 
             var pending = AcquisitionBudgetMilliseconds?.Invoke().HasValue == true;
-            MarkProgress("PollingDelay");
-            await WaitOrWakeAsync(pending ? 0 : Math.Clamp(NormalPollingDelayMilliseconds?.Invoke() ?? NormalIntervalMs, 500, 1500), cancellationToken).ConfigureAwait(false);
+            var configured = pending ? 0 : NormalPollingDelayMilliseconds?.Invoke() ?? NormalIntervalMs;
+            var delay = PollDelay(configured, Environment.TickCount64 - LastCompletedReadTick, ProductTelemetryTolerance && !plannedDeferral, pending);
+            MarkProgress(delay == 0 ? "ImmediatePoll" : "PollingDelay");
+            await WaitOrWakeAsync(delay, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -509,9 +526,11 @@ internal sealed class TelemetryWorker : IAsyncDisposable
     internal void CheckWatchdog(long nowTick)
     {
         if (IsSuspended() || StateMachine.State != SystemState.Healthy) return;
-        var ageMs = unchecked(nowTick - Interlocked.Read(ref _lastCompletedReadTick));
-        if (ageMs < (ProductTelemetryTolerance ? 5000 : HealthySnapshotWatchdogMs)) return;
+        var completed = LastCompletedReadTick;
+        var ageMs = unchecked(nowTick - completed);
+        if (ageMs < (ProductTelemetryTolerance ? ProductWatchdogMs : HealthySnapshotWatchdogMs)) return;
         var progress = CaptureWatchdogProgress(ageMs);
+        if (completed != LastCompletedReadTick || IsSuspended() || StateMachine.State != SystemState.Healthy) return;
         // Recovery is mandatory; observers and logging cannot prevent its request.
         RequestRecovery("Telemetry freshness watchdog expired.");
         StateMachine.Transition(SystemState.Degraded,$"Telemetry watchdog expired after {ageMs} ms without a completed read.");

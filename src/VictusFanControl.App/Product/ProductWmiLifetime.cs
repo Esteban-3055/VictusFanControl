@@ -155,7 +155,7 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
         _retry.ObserveHealthy(RecoveryClock(),_ctgpWanted&&status is{Active:true,Managed:true,Failure:null}&&status.FreshAt(DateTimeOffset.UtcNow));
         if(status?.RequiresManualRecovery==true){_ctgpFaulted=true;Failure=status.Failure;}
         var generation=Volatile.Read(ref _ctgpRequestGeneration);
-        if(!_retry.State.Pending&&!_ctgpFaulted&&_ctgpWanted&&_ctgpEligible&&status is{State:"AcOnly" or "Waiting"}&&source.Read().Source==PerformancePowerSourceKind.Ac)
+        if(!_systemBlocked&&!_retry.State.Pending&&!_ctgpFaulted&&_ctgpWanted&&_ctgpEligible&&status is{State:"AcOnly" or "Waiting"}&&source.Read().Source==PerformancePowerSourceKind.Ac)
             await ApplyCtgpAsync(true,true,generation,changeIntent:false,_stop.Token).ConfigureAwait(false);
     }
     private async Task ObserveCompletedExitAsync()
@@ -203,7 +203,8 @@ internal sealed class ProductWmiLifetime(WmiFanGuiGuardianClient client,IPerform
         if(Client.HasChild)Client.EnsureAlive();
         if(_ctgpFaulted&&!Client.HasCompletedRelease&&Client.Ctgp is not{Managed:false,Active:false})throw new IOException(Failure??"cTGP requiere recuperación.");
         if(!_ctgpFaulted&&!_retry.State.Pending&&_ctgpWanted&&_ctgpEligible&&source.Read().Source==PerformancePowerSourceKind.Ac&&
-            Client.Ctgp is not{Active:true,Managed:true,Failure:null})throw new IOException("cTGP no tiene confirmación suficiente para conservar su sesión.");
+            Client.Ctgp is not{Active:true,Managed:true,Failure:null} and not
+                {State:"Waiting",Managed:false,Active:false,Failure:null,FanReleasePolicyTrace:not null})throw new IOException("cTGP no tiene confirmación suficiente para conservar su sesión.");
     }
     public ValueTask DisposeAsync()
     {

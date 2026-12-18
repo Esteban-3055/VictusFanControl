@@ -32,6 +32,21 @@ internal static class TelemetryLifecycleSelfTest
                 "State observer failure was lost or retained unbounded detail.");
             return Task.CompletedTask;
         });
+        await Case("slow processing removes idle time without renewing telemetry", async () =>
+        {
+            Require(TelemetryWorker.PollDelay(1000,4485,true,false)==0 &&
+                TelemetryWorker.PollDelay(1500,2500,true,false)==500 &&
+                TelemetryWorker.PollDelay(1000,200,true,false)==1000 &&
+                TelemetryWorker.PollDelay(1000,4485,false,false)==1000 &&
+                TelemetryWorker.PollDelay(1000,5,true,true)==0, "Incorrect post-processing pause.");
+            await using var worker = Fixture();
+            worker.StateMachine.Transition(SystemState.Healthy,"fixture");
+            var last = worker.LastCompletedReadTick;
+            worker.CheckWatchdog(last + 4999);
+            Require(!worker.RecoveryPending,"Early timeout.");
+            worker.CheckWatchdog(last + 5000);
+            Require(worker.RecoveryPending && worker.LastCompletedReadTick == last,"Stale data escaped recovery.");
+        });
         await Case("watchdog requests recovery despite observer and logger failures", async () =>
         {
             await using var worker = Fixture(); worker.StateMachine.Transition(SystemState.Healthy,"fixture ready");

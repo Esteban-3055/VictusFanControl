@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.15.7 (preview)
+
+- Improve cTGP recovery after fan release and adapt telemetry polling after slow processing.
+
 ## v1.15.6 (preview)
 
 - Preserve the exact fan release receipt when cTGP verification fails and retain the reason for cTGP recovery.
