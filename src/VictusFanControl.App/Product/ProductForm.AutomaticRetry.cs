@@ -150,7 +150,7 @@ internal sealed partial class ProductForm
             catch(Exception release){AppLog.Write("Automatic retry cleanup unresolved: "+release);}
             retryAfterWake &= _runtimeShutdown is { IsCompletedSuccessfully: true };
             _recoveryEpisode.Finish(ownerConfirmed:!keepIndependentOwner&&_runtimeShutdown is {IsCompletedSuccessfully:true});
-            var failedState=_runtime?.State??before;
+            var failedState=retryAfterWake ? before : _runtime?.State??before;
             var pending = _isolatedRuntime ? failedState.PerformanceRecovery : await Task.Run(() => PerformanceRecoveryPreview.Read());
             if (!unattended || pending?.Pending != true) _automaticResumption.Cancel();
             var lateReadPending=_shutdownRuntimeOwner is IProductLateReadDrain { HasPendingReadDrain:true };
