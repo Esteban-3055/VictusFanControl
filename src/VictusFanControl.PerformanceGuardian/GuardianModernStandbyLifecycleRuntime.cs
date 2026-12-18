@@ -135,14 +135,18 @@ internal sealed class GuardianModernStandbyLifecycleRuntime :
     public GuardianPowerSourceRuntimeSnapshot Snapshot =>
         _inner.Snapshot;
 
+    // PrimaryDisplayReleaseCompleted is historical evidence for the standby
+    // report. Only a successful interactive reacquisition clears _suspended.
+    private bool LifecycleReadyLocked => _active && !_suspended && _failure is null;
+
     public T CaptureStatus<T>(Func<GuardianPowerSourceRuntimeSnapshot,T> capture, bool reconcile)
     {
         ArgumentNullException.ThrowIfNull(capture);
         ThrowIfDisposed();
         lock (_sync)
         {
-            var permitted=reconcile && _active && !_suspended && !_primaryDisplayReleaseCompleted && _failure is null;
-            return _inner.CaptureStatus(source=>capture(!_active||_suspended||_primaryDisplayReleaseCompleted||_failure is not null
+            var permitted = reconcile && LifecycleReadyLocked;
+            return _inner.CaptureStatus(source=>capture(!LifecycleReadyLocked
                 ?source with{Active=false,SharedFailure=_failure??"Lifecycle boundary pending"}:source),permitted);
         }
     }
@@ -213,7 +217,7 @@ internal sealed class GuardianModernStandbyLifecycleRuntime :
         ThrowIfDisposed();
         lock (_sync)
         {
-            if (!_active || _suspended || _primaryDisplayReleaseCompleted || _failure is not null || _inner is not IGuardianConfigurationRuntime runtime)
+            if (!LifecycleReadyLocked || _inner is not IGuardianConfigurationRuntime runtime)
                 throw new InvalidOperationException("Display/lifecycle boundary blocks configuration update.");
             try{runtime.ExecuteConfigurationUpdate(update,selection,updateCpu,updateGpu);}
             finally
@@ -1310,6 +1314,14 @@ internal static class GuardianModernStandbyLifecycleRuntimeSelfTest
             runtime.StandbySnapshot.MaintenanceResumeSignalsSuppressed == 2,
             "maintenance resume broadcasts while display Off must not reacquire");
 
+        var updates = 0;
+        try { runtime.ExecuteConfigurationUpdate(_ => updates++); }
+        catch (InvalidOperationException) { }
+        Require(updates == 0, "Maintenance wake admitted a configuration update.");
+        var sleeping = runtime.CaptureStatus(source => source, reconcile: true);
+        Require(!sleeping.Active && sleeping.SharedFailure is not null,
+            "Maintenance wake must retain the suspension fence.");
+
         listener.Emit(
             GuardianModernStandbySignalKind.SessionDisplayOn);
 
@@ -1320,6 +1332,13 @@ internal static class GuardianModernStandbyLifecycleRuntimeSelfTest
             runtime.StandbySnapshot.ResumeReacquireSuccesses == 1 &&
             !runtime.StandbySnapshot.Suspended,
             "display On must fresh-prime and reacquire exactly once");
+
+        runtime.ExecuteConfigurationUpdate(_ => updates++, updateGpu: false);
+        Require(updates == 1 && runtime.StandbySnapshot.PrimaryDisplayReleaseCompleted,
+            "Interactive wake must allow a CPU-only update while retaining standby evidence.");
+        var awake = runtime.CaptureStatus(source => source, reconcile: true);
+        Require(awake.Active && awake.SharedFailure is null,
+            "Interactive wake returned a stale lifecycle boundary after successful reacquisition.");
 
         runtime.Stop(
             "SELF_TEST");
@@ -1402,8 +1421,15 @@ internal static class GuardianModernStandbyLifecycleRuntimeSelfTest
     }
 
     private sealed class FakeSourceRuntime :
-        IGuardianPowerSourceRuntime
+        IGuardianPowerSourceRuntime, IGuardianConfigurationRuntime
     {
+        public void ExecuteConfigurationUpdate(Action<PerformancePowerSourceKind> update,
+            Func<(bool Cpu, bool Gpu)>? selection = null, bool updateCpu = true, bool updateGpu = true)
+            => update(PerformancePowerSourceKind.Ac);
+
+        public void ExecuteDomainRelease(Action release, Func<(bool Cpu, bool Gpu)> selection)
+            => release();
+
         internal int PrimeCalls;
         internal int ActivateCalls;
         internal int StopCalls;

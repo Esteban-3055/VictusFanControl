@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.15.8 (preview)
+
+- Resume CPU/GPU confirmation after interactive wake and isolate CPU, GPU and cTGP reconciliation errors.
+- Log transitions into and out of performance confirmation waits.
+
 ## v1.15.7 (preview)
 
 - Improve cTGP recovery after fan release and adapt telemetry polling after slow processing.
