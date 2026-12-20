@@ -176,7 +176,7 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
     private bool _ctgpFaulted;
     private bool _automaticResumptionBlocked;
     private bool _releaseCompleted;
-    private WmiFanReadDrainPendingException? _lateReadDrain;
+    private WmiDrainPendingException? _lateReadDrain;
     bool IProductLateReadDrain.HasPendingReadDrain => _lateReadDrain is not null;
     async Task IProductLateReadDrain.ConfirmReadDrainAsync()
     {
@@ -1581,7 +1581,15 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         try { await _recoveryPreview.DisposeAsync(); } catch (Exception ex) { failures.Add(ex); }
         try { await _performanceRecoveryPreview.DisposeAsync(); } catch (Exception ex) { failures.Add(ex); }
         _lifetime.Dispose();
-        if (failures is [WmiFanReadDrainPendingException pending]) _lateReadDrain = pending;
+        if (failures is [WmiDrainPendingException pending])
+        {
+            _lateReadDrain = pending;
+            if (pending is WmiGuardianPendingException)
+            {
+                try { await ((IProductLateReadDrain)this).ConfirmReadDrainAsync(); failures.Clear(); }
+                catch (Exception error) { AppLog.Write("PRODUCT WMI RELEASE STILL PENDING: " + error.Message); }
+            }
+        }
         if (failures.Count > 0) throw new AggregateException("Liberación incompleta. Conserva los journals y revisa los informes.",failures);
         _releaseCompleted=true;
     }
@@ -1592,7 +1600,16 @@ internal sealed partial class ProductRuntime : IProductRuntime, IProductRecovery
         catch(Exception error){if(!_localDrainConfirmed)failures.Add(error);}
         if(_ownsWmiLifetime&&_wmiLifetime is not null)
         {
-            try{await _wmiLifetime.DisposeAsync();}
+            try
+            {
+                await _wmiLifetime.DisposeAsync();
+                // Global shutdown can be the operation that finishes the child.
+                if (_lateReadDrain is WmiGuardianPendingException && failures.Count == 1)
+                {
+                    await ((IProductLateReadDrain)this).ConfirmReadDrainAsync();
+                    failures.Clear();
+                }
+            }
             catch(Exception error){_lateReadDrain=null;failures.Add(error);}
         }
         if(_ownsPerformanceLifetime)

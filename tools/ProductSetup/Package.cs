@@ -7,7 +7,7 @@ namespace VictusSetup;
 
 internal static class Package
 {
-    internal const string Version = "1.15.8";
+    internal const string Version = "1.15.9";
     internal static string ExtractEmbedded(string destination)
     {
         var assembly = typeof(Package).Assembly;

@@ -5,14 +5,21 @@ namespace VictusFanControl.App;
 
 internal sealed partial class ProductForm
 {
+    internal bool RestartProcessAfterRecovery { get; set; } = true;
     internal Task ForceSessionRecoveryAsync(bool confirmed = false)
     {
         if (_recoveryTask is not null) return _recoveryTask;
         if (_closing || _exitRequested || _restarting || IsDisposed || _canvas.Busy || _displayOff || _systemSuspended || _checkingUpdate || _canvas.UpdateBusy ||
             _automaticReview is not null || _isolatedRuntime && RecoveryRuntimeFactory is null && RecoveryRunner is null) return Task.CompletedTask;
+        if (RestartProcessAfterRecovery && _canvas.OptionalEditsPending)
+        {
+            _canvas.Notice = "Guarda o descarta los cambios de HyperX y de la base externa antes de recuperar la sesión.";
+            _canvas.Invalidate();
+            return Task.CompletedTask;
+        }
         if (!confirmed && MessageBox.Show(this,
             "Se guardará un diagnóstico y se cerrará la sesión actual, incluidos sus controles de ventiladores y límites CPU/GPU. " +
-            "Se abrirá una sesión nueva en Firmware y se conservarán tus perfiles y cambios sin guardar. Automático quedará desactivado.\n\n" +
+            "El programa se reiniciará en Firmware y conservará tus perfiles y el borrador. Automático quedará desactivado.\n\n" +
             "Si una operación no puede cerrarse con seguridad, la recuperación se detendrá y conservará sus registros.\n\n¿Recuperar la sesión ahora?",
             "Recuperar sesión definitiva", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return Task.CompletedTask;

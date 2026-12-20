@@ -14,7 +14,7 @@ internal sealed partial class ProductForm
     internal ProductRestartRequest? RestartRequest { get; private set; }
     internal Task RestartSessionAsync()
     {
-        if(_closing||IsDisposed||!_canvas.RestartAvailable)return _restartTask??Task.CompletedTask;
+        if(_closing||_exitRequested||_restarting||_displayOff||_systemSuspended||_canvas.UpdateBusy||IsDisposed||!_canvas.RestartAvailable)return _restartTask??Task.CompletedTask;
         if(_canvas.OptionalEditsPending)
         {
             _canvas.Notice="Guarda o descarta los cambios de HyperX y de la base externa antes de reiniciar la sesión.";
@@ -25,7 +25,7 @@ internal sealed partial class ProductForm
     }
     private async Task RestartSessionCoreAsync()
     {
-        _restarting=true;_canvas.RestartAvailable=false;_canvas.Busy=true;_presentationTimer.Stop();
+        _restarting=true;_restartLifecycleInterrupted=false;_canvas.RestartAvailable=false;_canvas.Busy=true;_presentationTimer.Stop();
         var before=_canvas.State;var checkpoint=ProductSessionRestart.Capture(Draft,_saved,_hasSavedBaseline,_canvas.Dirty,_canvas.Page,_canvas.Editing);
         var directory=_restartDirectory??AppLog.SessionDirectory;
         var diagnostic=Path.Combine(directory,"diagnostic-before-restart.zip");
@@ -45,14 +45,7 @@ internal sealed partial class ProductForm
             if(preparationFailure is not null)throw new IOException("No se completó la preparación del reinicio; se intentó liberar la sesión y se conservó el borrador. "+preparationFailure.Message,preparationFailure);
             if(_closing||_exitRequested)return;
             if(_displayOff||_restartLifecycleInterrupted)throw new IOException("Reinicio cancelado por suspensión o pantalla apagada. La sesión quedó cerrada; no se abrió otro controlador.");
-            var statePath=Path.Combine(directory,ProductSessionRestart.StateFileName);
-            await Task.Run(()=>ProductSessionRestart.WriteReleasedState(statePath,checkpoint));
-            if(_closing||_exitRequested)return;
-            if(_displayOff||_restartLifecycleInterrupted)throw new IOException("Reinicio cancelado por un cambio de energía; no se abrió otro controlador.");
-            if(_canvas.OptionalEditsPending)throw new IOException("Se detectaron cambios de HyperX o de la base externa durante el reinicio. Los cambios siguen en edición.");
-            RestartRequest=new(statePath,_modules,_automaticReview);
-            AppLog.Write("PRODUCT SESSION RESTART READY: cleanup completed; diagnostic="+diagnostic+"; draft retained; next startup=Firmware.");
-            _disposedRuntime=true;_exitRequested=true;Close();_shutdown.TrySetResult();
+            await OpenReleasedProcessAsync(directory,checkpoint,diagnostic);
         }
         catch(Exception ex)
         {
@@ -63,14 +56,39 @@ internal sealed partial class ProductForm
             _startupFailure="No se pudo reiniciar la sesión: "+ex.Message;
             _canvas.State=_canvas.State with{LifecycleBlocked=true,LifecycleBlockReason=_startupFailure,Failure=_startupFailure,
                 Runtime="Failed",CanApplyPerformance=false,AutomaticPreparing=false,PerformanceUpdating=false};
-            _canvas.RestartAvailable = _shutdownRuntimeOwner is IProductLateReadDrain { HasPendingReadDrain: true };
-            _canvas.Notice=_startupFailure+(_canvas.RestartAvailable
-                ? " Puedes reintentar cuando termine la lectura WMI."
+            var pendingWmi = _shutdownRuntimeOwner is IProductLateReadDrain { HasPendingReadDrain: true };
+            _canvas.RestartAvailable = pendingWmi || _runtimeShutdown is { IsCompletedSuccessfully: true };
+            _canvas.Notice=_startupFailure+(pendingWmi
+                ? " Puedes reintentar cuando termine el cierre WMI."
+                : _canvas.RestartAvailable ? " Puedes volver a intentar el reinicio cuando se resuelva el bloqueo."
                 : " Conserva el diagnóstico y los registros de recuperación. Usa Salir desde la bandeja.");
             UpdateTray(_canvas.State);
             _canvas.Busy=false;_canvas.Invalidate();
         }
         finally{_restarting=false;}
+    }
+    private async Task OpenReleasedProcessAsync(string directory,ProductRestartState checkpoint,string diagnostic)
+    {
+        var statePath=Path.Combine(directory,ProductSessionRestart.StateFileName);
+        // A power event can cancel the handoff during IO. Publish the single-use
+        // receipt only after the final UI checks, so a retry can still succeed.
+        var staged = statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await Task.Run(()=>ProductSessionRestart.WriteReleasedState(staged,checkpoint));
+            if(_closing||_exitRequested)return;
+            if(_systemSuspended||_displayOff||_restartLifecycleInterrupted)throw new IOException("Reinicio cancelado por un cambio de energía; no se abrió otro controlador.");
+            if(_canvas.OptionalEditsPending)throw new IOException("Se detectaron cambios de HyperX o de la base externa durante el reinicio. Los cambios siguen en edición.");
+            File.Move(staged,statePath);
+        }
+        finally
+        {
+            try { File.Delete(staged); }
+            catch (Exception error) { AppLog.Write("PRODUCT RESTART TEMP CLEANUP: "+error.Message); }
+        }
+        RestartRequest=new(statePath,_modules,_automaticReview);
+        AppLog.Write("PRODUCT SESSION RESTART READY: cleanup completed; diagnostic="+diagnostic+"; draft retained; next startup=Firmware.");
+        _disposedRuntime=true;_exitRequested=true;Close();_shutdown.TrySetResult();
     }
     private Task ShutdownRuntimeAsync(bool confirmLateReadDrain = false,bool fanRetry=false)
     {
@@ -79,7 +97,6 @@ internal sealed partial class ProductForm
         {
             if(_runtimeShutdownPreservesPerformance&&_shutdownRuntimeOwner is IProductFanRetry retained)
             {
-                _runtimeShutdownPreservesPerformance=fanRetry;
                 return _runtimeShutdown=ConfirmScopedReadAsync(pending,retained,_shutdownRuntimeOwner,fanRetry);
             }
             return _runtimeShutdown=pending.ConfirmReadDrainAsync();
@@ -95,10 +112,15 @@ internal sealed partial class ProductForm
         _runtimeShutdownPreservesPerformance=fanRetry&&_runtime is IProductFanRetry;
         return _runtimeShutdown=ShutdownRuntimeCoreAsync(_runtimeShutdownPreservesPerformance);
     }
-    private static async Task ConfirmScopedReadAsync(IProductLateReadDrain pending,IProductFanRetry retained,IProductRuntime owner,bool fanRetry)
+    private async Task ConfirmScopedReadAsync(IProductLateReadDrain pending,IProductFanRetry retained,IProductRuntime owner,bool fanRetry)
     {
         await pending.ConfirmReadDrainAsync();
-        if(fanRetry)await retained.RetireFanRuntimeAsync();else await owner.DisposeAsync();
+        if(fanRetry)await retained.RetireFanRuntimeAsync();
+        else
+        {
+            _runtimeShutdownPreservesPerformance=false;
+            await owner.DisposeAsync();
+        }
     }
     private async Task ShutdownRuntimeCoreAsync(bool preservePerformance)
     {

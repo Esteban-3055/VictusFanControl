@@ -15,8 +15,22 @@ Funciona aunque no haya registros pendientes.
    capturado. Cambios, rutas redirigidas, propietarios activos o registros inválidos
    detienen el proceso. El ayudante conserva sus verificaciones de identidad,
    exclusión WMI, respaldos y autorización de liberación, sin niveles normales.
-5. Abre un runtime nuevo en Firmware dentro de la misma ventana. La recuperación
-   manual deja Automático desactivado. Un fallo mantiene el monitor de recuperación.
+5. La recuperación manual verificada cierra la aplicación y abre otro proceso en
+   Firmware. Conserva el borrador, el perfil guardado y la pestaña seleccionada.
+   Automático queda desactivado. Si hay ediciones de HyperX o la base externa,
+   hay que guardarlas o descartarlas primero. La recuperación en segundo plano
+   conserva la ventana y el proceso.
+
+«Reiniciar sesión» también abre un proceso nuevo en Firmware, pero exige que el
+cierre normal haya resuelto todos los registros. Si quedan registros pendientes,
+usa «Recuperar sesión definitiva» para revisar la sesión exacta y sus respaldos.
+
+Si el supervisor WMI tarda en cerrar, se espera hasta cinco segundos adicionales
+por el informe original. Un nuevo intento puede comprobar ese informe sin repetir
+órdenes. La aplicación exige la identidad del supervisor y de la sesión, la
+retirada del registro de control y la confirmación de las dos solicitudes de
+liberación. Una operación nativa de resultado incierto sigue impidiendo el relevo.
+Tras una suspensión durante el reinicio, vuelve a intentarlo con el equipo activo.
 
 La recuperación automática usa este mismo proceso. Está activada por defecto,
 respetando la preferencia guardada. Además de registros pendientes estables durante

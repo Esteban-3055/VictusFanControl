@@ -61,6 +61,24 @@ internal static partial class ProductGuiSelfTest
                 try{ProductSessionRestart.ReadReleasedState(form.RestartRequest.StatePath,Path.Combine(root,"sessions"));throw new InvalidOperationException("Incomplete release accepted.");}catch(InvalidDataException){}
                 File.WriteAllText(form.RestartRequest.StatePath,bytes);
             }
+            WaitOptionalDiagnostics();
+            var forcedDirectory=Path.Combine(root,"forced","sessions",AppLog.SessionId);
+            Directory.CreateDirectory(forcedDirectory);
+            var forcedRuntime=new RecordingRuntime();
+            using(var forced=new ProductForm("fixture://forced",fixture:forcedRuntime,fixtureProfiles:baseline,restartDirectory:forcedDirectory))
+            {
+                forced.RestartProcessAfterRecovery=true;
+                forced.RecoverySelectionReader=()=>new(Guid.Empty,Guid.Empty);
+                forced.RecoveryRunner=_=>throw new InvalidOperationException("Unexpected recovery of an empty inventory.");
+                forced.Show();Application.DoEvents();
+                var recovery=forced.ForceSessionRecoveryAsync(true);
+                PumpUntil(()=>recovery.IsCompleted,"Definitive process restart hung.");
+                recovery.GetAwaiter().GetResult();
+                require(forced.IsDisposed&&forced.RestartRequest is not null&&forcedRuntime.Disposals==1,"Definitive recovery did not request a fresh process.");
+                var receipt=ProductSessionRestart.ReadReleasedState(forced.RestartRequest!.StatePath,Path.Combine(root,"forced","sessions"));
+                require(receipt.ReleaseCompleted&&!receipt.Dirty,"Forced restart changed the clean profile.");
+                TestFreshRestartProcess(receipt,forced.RestartRequest.StatePath,Path.Combine(root,"forced"),require);
+            }
             // A retained recovery record is a blocker, never a file to delete or overwrite.
             var journal=Path.Combine(root,"retained-journal.json");File.WriteAllText(journal,"original");
             try{ProductSessionRestart.EnsureAbsent(new[]{journal});throw new InvalidOperationException("Retained journal accepted.");}catch(IOException){}
@@ -124,8 +142,9 @@ internal static partial class ProductGuiSelfTest
         form.Show();Application.DoEvents();var restart=form.RestartSessionAsync();PumpUntil(()=>runtime.Disposals==1,"Lifecycle restart cleanup did not start.");
         form.HandlePowerEventAsync(4).GetAwaiter().GetResult();form.HandlePowerEventAsync(18).GetAwaiter().GetResult();runtime.DisposeGate.SetResult();
         PumpUntil(()=>restart.IsCompleted,"Lifecycle restart did not finish.");
-        require(form.RestartRequest is null&&runtime.Disposals==1&&runtime.Releases==0&&runtime.Resumes==0&&!form.Canvas.RestartAvailable,"Lifecycle raced a disposed runtime or automatically reopened control.");
-        var exit=form.RequestExitAsync();PumpUntil(()=>exit.IsCompleted,"Lifecycle fixture exit failed.");
+        require(form.RestartRequest is null&&runtime.Disposals==1&&runtime.Releases==0&&runtime.Resumes==0&&form.Canvas.RestartAvailable,"Lifecycle raced a disposed runtime or hid the explicit retry.");
+        CompleteGuiTask(form.RestartSessionAsync(),"Explicit restart after wake hung.");
+        require(form.RestartRequest is not null&&runtime.Disposals==1&&runtime.Commands==0,"Wake retry did not reuse confirmed cleanup.");
     }
     private static void TestFreshRestartProcess(ProductRestartState state,string path,string root,Action<bool,string> require)
     {

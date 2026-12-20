@@ -153,11 +153,14 @@ internal sealed partial class ProductForm
             var failedState=retryAfterWake ? before : _runtime?.State??before;
             var pending = _isolatedRuntime ? failedState.PerformanceRecovery : await Task.Run(() => PerformanceRecoveryPreview.Read());
             if (!unattended || pending?.Pending != true) _automaticResumption.Cancel();
+            // A failed automatic replacement must not hide the explicit global
+            // shutdown path. Restart still verifies every owner before launch.
+            _canvas.RestartAvailable=true;
             var lateReadPending=_shutdownRuntimeOwner is IProductLateReadDrain { HasPendingReadDrain:true };
             _runtime=null;_canvas.AutomaticRetryAvailable=lateReadPending||retryAfterWake;_startupAutomatic?.Cancel("Reintento no completado.");
             _canvas.State=failedState with{LifecycleBlocked=true,Runtime="Failed",Failure="No se pudo preparar Automático: "+ex.Message,PerformanceRecovery=pending,CanApplyPerformance=false,AutomaticPreparing=false};
             _canvas.Notice=_canvas.State.Failure!+(lateReadPending
-                ?" Puedes reintentar cuando termine la lectura WMI."
+                ?" Puedes reintentar cuando termine el cierre WMI."
                 :retryAfterWake?" Puedes seleccionar Automático cuando el equipo esté activo."
                 :keepIndependentOwner?" Se conserva el supervisor independiente sin transferir su autoridad. Conserva los registros; Salir realiza el cierre global.":" Conserva los registros de recuperación y usa Salir desde la bandeja.");
             if(keepIndependentOwner)_canvas.State=_canvas.State with{CpuState="Recovering",GpuState="Recovering",CanReleasePerformance=false};

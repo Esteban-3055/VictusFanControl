@@ -70,6 +70,16 @@ internal sealed partial class ProductForm
             _runtimeShutdown = Task.CompletedTask;
             if (_closing || _exitRequested) return false;
             if (_displayOff || _restartLifecycleInterrupted) throw new IOException("Recuperación completada; un cambio de energía impidió abrir otra sesión. Usa Reiniciar sesión cuando el equipo esté activo.");
+            if (forceSession && !unattended && RestartProcessAfterRecovery)
+            {
+                // Explicit recovery alone requests a fresh process. Background
+                // reconnection and the installer retain their own handoff paths.
+                var checkpoint = ProductSessionRestart.Capture(Draft, _saved, _hasSavedBaseline,
+                    _canvas.Dirty, _canvas.Page, _canvas.Editing);
+                await OpenReleasedProcessAsync(_restartDirectory ?? AppLog.SessionDirectory, checkpoint,
+                    "recuperación manual verificada");
+                return RestartRequest is not null;
+            }
             if (!reopenRuntime)
             {
                 // The user already requested installation. Do not acquire new

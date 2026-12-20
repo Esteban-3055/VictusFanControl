@@ -33,7 +33,14 @@ internal static partial class WmiSharedGuardianSelfTest
             var before=sends;bool pending=false;
             try{await backend.RestoreFirmwareAutoAsync(default);}catch(IOException){pending=true;}
             Require(pending&&!child.HasExited&&sends==before,"Unreturned shared cleanup replayed native writes or invented completion.");
+            WmiGuardianPendingException? deferred=null;
+            try { await shared.FanLease.ConfirmCompletedReleaseAsync(default); }
+            catch (WmiGuardianPendingException error) { deferred=error; }
+            Require(deferred is not null,"Pending guardian did not retain a verifiable receipt.");
+            var verification=deferred!.ConfirmAsync();
+            Require(!verification.IsCompleted,"Accepted a guardian that was still running.");
             finish.Set();await held;
+            await verification;
             using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(15));await child.WaitForExitAsync(budget.Token);
             await backend.RestoreFirmwareAutoAsync(default);
             Require(backend.ReleaseEvidence is{GuardianLeaseRetired:true,ReleaseRequestAccepted:true,LegacyDefaultRequestAccepted:true}&&sends==before,

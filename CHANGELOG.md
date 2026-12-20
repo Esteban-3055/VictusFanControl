@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.15.9 (preview)
+
+- Start a fresh process after verified manual recovery and preserve draft, saved baseline and edit state.
+- Recheck late WMI guardian receipts without replaying native writes. Restore explicit restart after failed Automatic replacement or interrupted sleep handoff.
+
 ## v1.15.8 (preview)
 
 - Resume CPU/GPU confirmation after interactive wake and isolate CPU, GPU and cTGP reconciliation errors.

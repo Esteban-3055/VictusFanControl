@@ -63,7 +63,7 @@ internal sealed partial class ProductForm : Form
         _automaticRecovery=new(_recoveryEpisode);_automaticResumption=new(_recoveryEpisode);
         _externalCoolingPath=externalCoolingPath;
         _retryRuntimeFactory=retryRuntimeFactory;_modules=modules;_automaticReview=automaticReview;_runtime=fixture;_profilesPath=profilesPath;
-        _isolatedRuntime=fixture is not null||runtimeFactory is not null;_restartDirectory=restartDirectory;_restartOpening=restartState is not null;
+        _isolatedRuntime=fixture is not null||runtimeFactory is not null;RestartProcessAfterRecovery=!_isolatedRuntime;_restartDirectory=restartDirectory;_restartOpening=restartState is not null;
         _requirePowerNotifications=!_isolatedRuntime||registerPowerNotificationsInFixture;
         _startupRegistrationReader = startupRegistrationReader;
         if (!_isolatedRuntime && _startupRegistrationReader is null) _startupRegistrationReader = ()=>WindowsStartupRegistration.IsEnabledAsync(_modules);
@@ -104,7 +104,7 @@ internal sealed partial class ProductForm : Form
         _presentationTimer.Tick+=(_,_)=>PresentationTick();
         Text="VictusFanControl";Icon=_icons.Program;FormBorderStyle=FormBorderStyle.None;BackColor=ProductCanvas.Background;AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
         MinimumSize=new(1040,660);ClientSize=DesignWindowSize;StartPosition=FormStartPosition.CenterScreen;
-        _canvas.Profiles=_draft;ResetSimulation();_canvas.Dirty=notice is not null;_canvas.Notice=notice??AppLog.InitializationFailure??"";Controls.Add(_canvas);
+        _canvas.Profiles=_draft;ResetSimulation();_canvas.Dirty=restartState?.Dirty ?? (notice is not null);_canvas.Notice=notice??AppLog.InitializationFailure??"";Controls.Add(_canvas);
         _canvas.PageChanged+=(_,_)=>{LayoutExternalCoolingPage();LayoutHyperXPage();};_canvas.SizeChanged+=(_,_)=>{LayoutExternalCoolingPage();LayoutHyperXPage();};
         if(restartState is not null)_canvas.Dirty=restartState.Dirty;
         _canvas.Command+=HandleCommand;_canvas.ValueEdited+=EditValue;_canvas.NodeEdited+=EditNode;

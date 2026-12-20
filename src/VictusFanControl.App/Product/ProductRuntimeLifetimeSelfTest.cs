@@ -49,7 +49,7 @@ internal static partial class ProductRuntimePerformanceSelfTest
         try
         {
             foreach(var mask in new[]{(false,false),(true,false),(false,true),(true,true)})await RetainedOwnerAsync(mask.Item1,mask.Item2);
-            await RejectedTransferAsync();await ExitDuringRetirementAsync();await LateReadAsync();
+            await RejectedTransferAsync();await ExitDuringRetirementAsync();await LateReadAsync();await LateGuardianAsync();
             Console.WriteLine("PASS: separate fan/performance lifetimes, exact sessions, retained background status, transfers, cancellation and one global release. Zero hardware IO.");
             return 0;
         }
@@ -135,6 +135,31 @@ internal static partial class ProductRuntimePerformanceSelfTest
         }
         finally{fixture.Backend.DisposeGate?.TrySetResult();await runtime.DisposeAsync();}
         fixture.CheckReport();Console.WriteLine("PASS: global exit arriving during fan retirement vetoes handoff and closes the detached owner once.");
+    }
+    private static async Task LateGuardianAsync()
+    {
+        var fixture=new LifetimeFixture();var profiles=new ProductProfiles();var previous=fixture.Create(profiles);
+        await previous.SelectFanModeAsync(AdaptiveFanProductionMode.Automatic,profiles);
+        var returned=false;var checks=0;
+        fixture.Backend.DisposeFailure=new WmiGuardianPendingException(()=>
+        {
+            checks++;
+            return returned ? Task.CompletedTask : Task.FromException(new IOException("Guardian still running"));
+        });
+        try
+        {
+            try { await previous.RetireFanRuntimeAsync(); throw new InvalidOperationException("Premature transfer."); }
+            catch(AggregateException) { }
+            var drain=(IProductLateReadDrain)previous;
+            Require(drain.HasPendingReadDrain&&checks==1,"Missing deferred guardian proof.");
+            returned=true;
+            await drain.ConfirmReadDrainAsync();
+            await previous.DisposeAsync();
+            Require(!drain.HasPendingReadDrain&&fixture.Backend.Disposals==1&&checks==2,"Replayed cleanup or lost late confirmation.");
+        }
+        finally { await previous.DisposeAsync(); }
+        fixture.CheckReport();
+        Console.WriteLine("PASS: delayed guardian receipt after failed Automatic retirement allows one global shutdown without duplicate writes.");
     }
     private static async Task LateReadAsync()
     {

@@ -386,8 +386,25 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
             return Task.FromResult(ReadCompletedRelease());
         // Keep the actual Process handle: PID absence or a report alone cannot
         // establish completion. This path never signals stop or dispatches WMI.
-        if (_child is null || !_child.HasExited)
+        if (_child is null)
             throw new IOException("WMI guardian completion is not confirmed; release remains blocked.");
+        if (!_child.HasExited)
+        {
+            var expectedReport = ReportPath;
+            var expectedSession = _fanSession;
+            // A failed observation is not a permanent disposal result. Never start
+            // another guardian or repeat a native write while awaiting its receipt.
+            throw new WmiGuardianPendingException(async () =>
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var proof = await WaitForCompletedReleaseAsync(budget.Token).ConfigureAwait(false);
+                if (expectedSession == Guid.Empty || expectedSession != _fanSession ||
+                    !string.Equals(proof.ReportPath, expectedReport, StringComparison.OrdinalIgnoreCase) ||
+                    !proof.GuardianLeaseRetired || !proof.ReleaseRequestAccepted || !proof.LegacyDefaultRequestAccepted)
+                    throw new IOException("Falta el comprobante de liberación de la sesión original de ventiladores.");
+                AppLog.Write("PRODUCT WMI LATE RELEASE VERIFIED: " + expectedReport);
+            });
+        }
         return Task.FromResult(CompleteRelease(SessionDirectory, ReportPath, LeasePath));
         }
     }
@@ -531,8 +548,14 @@ internal sealed class WmiFanGuiGuardianClient : IWmiFanGuiGuardian
     }
 }
 
-internal sealed class WmiFanReadDrainPendingException(Exception cause, Func<Task> confirm)
-    : IOException("La lectura WMI sigue pendiente al cerrar la sesión.", cause)
+internal abstract class WmiDrainPendingException(string message, Exception? cause, Func<Task> confirm)
+    : IOException(message, cause)
 {
     internal Task ConfirmAsync() => confirm();
 }
+
+internal sealed class WmiFanReadDrainPendingException(Exception cause, Func<Task> confirm)
+    : WmiDrainPendingException("La lectura WMI sigue pendiente al cerrar la sesión.", cause, confirm);
+
+internal sealed class WmiGuardianPendingException(Func<Task> confirm)
+    : WmiDrainPendingException("El supervisor WMI aún no confirma el cierre de la sesión.", null, confirm);
