@@ -141,12 +141,12 @@ impl Probes {
                                 .replace("PROBE_SECONDS", &seconds.to_string());
                             #[cfg(feature = "reader-service-test")]
                             let script = if let Some(marker) =
-                                fault_marker.as_deref().filter(|_| attempt == 1)
+                                fault_marker.as_deref()
                             {
                                 script.replace(
                                     "# TEST_FAILURE_AT_READ_BOUNDARY",
                                     &format!(
-                                        "if ([IO.File]::Exists('{marker}')) {{ [Console]::WriteLine('lab-test-fault'); break }}"
+                                        "if ([IO.File]::Exists('{marker}')) {{ [IO.File]::Delete('{marker}'); [Console]::WriteLine('lab-test-fault'); break }}"
                                     ),
                                 )
                             } else {
