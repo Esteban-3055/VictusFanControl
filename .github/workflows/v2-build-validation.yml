@@ -44,7 +44,9 @@ jobs:
             $lines += "    $($file.Hash)  $($_.Name)"
           }
           $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-      - name: Prepare reader service executable and provenance
+      - name: Build the separate reader fault test service
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --release --bin victus-host --features reader-service-test
+      - name: Prepare reader fault test executable and provenance
         run: |
           $directory = New-Item -ItemType Directory -Path 'target/lab-service'
           $hostPath = 'target/release/victus-host.exe'
@@ -55,12 +57,13 @@ jobs:
             run_id = $env:GITHUB_RUN_ID
             toolchain = (rustc +stable-x86_64-pc-windows-msvc --version)
             file = 'victus-host.exe'
+            feature = 'reader-service-test'
             sha256 = $hostHash
           } | ConvertTo-Json | Set-Content -LiteralPath 'target/lab-service/provenance.json'
       - name: Upload temporary service test artifact
         uses: actions/upload-artifact@v4
         with:
-          name: victus-host-msvc
+          name: victus-host-reader-tests-msvc
           path: v2/target/lab-service/
           if-no-files-found: error
           retention-days: 3

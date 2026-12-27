@@ -52,29 +52,35 @@ impl Probes {
         simulate: Option<&'static str>,
         enabled: [bool; 2],
     ) -> Result<Self, String> {
-        Self::start_inner(seconds, simulate, enabled, None)
+        Self::start_inner(seconds, simulate, enabled, false)
     }
 
     #[cfg(feature = "reader-service-test")]
-    pub fn start_for_fault_test(
-        seconds: u64,
-        enabled: [bool; 2],
-        reads: u32,
-    ) -> Result<Self, String> {
-        Self::start_inner(seconds, None, enabled, Some(reads))
+    pub fn start_for_fault_test(seconds: u64, enabled: [bool; 2]) -> Result<Self, String> {
+        Self::start_inner(seconds, None, enabled, true)
     }
 
     fn start_inner(
         seconds: u64,
         simulate: Option<&'static str>,
         enabled: [bool; 2],
-        fault_after: Option<u32>,
+        wait_for_fault_marker: bool,
     ) -> Result<Self, String> {
         #[cfg(not(feature = "reader-service-test"))]
-        let _ = fault_after;
+        let _ = wait_for_fault_marker;
         if simulate.is_none() && legacy_present() {
             return Err("1.x active or process inventory unavailable. No direct reads.".into());
         }
+        #[cfg(feature = "reader-service-test")]
+        let fault_directory = wait_for_fault_marker
+            .then(|| {
+                std::env::current_exe()
+                    .map_err(|error| error.to_string())?
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+                    .ok_or_else(|| "Missing service executable directory".to_owned())
+            })
+            .transpose()?;
         let mut p = Self {
             slots: Default::default(),
             stop: Default::default(),
@@ -89,6 +95,12 @@ impl Probes {
             if !enabled[i] {
                 continue;
             }
+            #[cfg(feature = "reader-service-test")]
+            let fault_marker = fault_directory.as_ref().map(|path| {
+                path.join(format!("lab-fault-{kind}.request"))
+                    .to_string_lossy()
+                    .replace('\'', "''")
+            });
             let stop = p.stop.clone();
             let reader = thread::Builder::new()
                 .name(format!("watch-{kind}"))
@@ -128,12 +140,18 @@ impl Probes {
                                 .replace("PROBE_PARENT", &std::process::id().to_string())
                                 .replace("PROBE_SECONDS", &seconds.to_string());
                             #[cfg(feature = "reader-service-test")]
-                            let script = if let Some(reads)=fault_after.filter(|_|attempt==1){
-                                script.replace("# TEST_FAILURE_AT_READ_BOUNDARY",&format!(
-                                    "if ($testReadCount -ge {reads}) {{ [Console]::WriteLine('lab-test-fault'); break }}
-        $testReadCount = 1 + [int]$testReadCount"
-                                ))
-                            }else{script};
+                            let script = if let Some(marker) =
+                                fault_marker.as_deref().filter(|_| attempt == 1)
+                            {
+                                script.replace(
+                                    "# TEST_FAILURE_AT_READ_BOUNDARY",
+                                    &format!(
+                                        "if ([IO.File]::Exists('{marker}')) {{ [Console]::WriteLine('lab-test-fault'); break }}"
+                                    ),
+                                )
+                            } else {
+                                script
+                            };
                             let mut cmd = Command::new(
                                 r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
                             );

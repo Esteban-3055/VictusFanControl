@@ -24,8 +24,6 @@ struct Lane {
     unconfirmed: bool,
     retry_at: u64,
     reported: Option<(ReaderState, u32)>,
-    #[cfg(feature = "reader-service-test")]
-    fault_plan_used: bool,
 }
 impl Lane {
     fn request_stop(&mut self) {
@@ -118,13 +116,11 @@ impl Hub {
                 let seconds = [3600, 3900][i];
                 let enabled = [i == 0, i == 1];
                 #[cfg(feature = "reader-service-test")]
-                let probe =
-                    if matches!(self.mode, ReaderMode::NativeFaultTest) && !lane.fault_plan_used {
-                        lane.fault_plan_used = true;
-                        Probes::start_for_fault_test(seconds, enabled, [22, 7][i])
-                    } else {
-                        Probes::start(seconds, fixture, enabled)
-                    };
+                let probe = if matches!(self.mode, ReaderMode::NativeFaultTest) {
+                    Probes::start_for_fault_test(seconds, enabled)
+                } else {
+                    Probes::start(seconds, fixture, enabled)
+                };
                 #[cfg(not(feature = "reader-service-test"))]
                 let probe = Probes::start(seconds, fixture, enabled);
                 match probe {
