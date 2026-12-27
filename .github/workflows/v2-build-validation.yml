@@ -1,0 +1,46 @@
+name: VictusFanControl 2.0 validation
+
+on:
+  push:
+    branches: ['lab/v2-build-validation']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select and record the Windows Rust toolchain
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          rustc +stable-x86_64-pc-windows-msvc --version --verbose
+          cargo +stable-x86_64-pc-windows-msvc --version
+      - name: Check locked dependencies and run Windows tests
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked --release
+      - name: Run host recovery tests with controlled reader faults
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked --release --bin victus-host --features reader-service-test
+      - name: Compile production binaries and record SHA-256
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc build --locked --release --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $lines = @(
+            "Commit: ${env:GITHUB_SHA}",
+            '',
+            'SHA-256 (MSVC build):',
+            ''
+          )
+          Get-ChildItem -LiteralPath 'target/release' -Filter 'victus-*.exe' | Sort-Object Name | ForEach-Object {
+            $file = Get-FileHash -LiteralPath $_.FullName
+            $lines += "    $($file.Hash)  $($_.Name)"
+          }
+          $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY

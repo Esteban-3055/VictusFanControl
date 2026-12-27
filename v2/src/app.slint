@@ -1,0 +1,492 @@
+import { Slider } from "std-widgets.slint";
+export struct LogRow { clock:string, part:string, detail:string, severity:int }
+export struct Node { px: float, py: float, nx: float, ny: float }
+component Label inherits Text { color:#f5f6f8; font-size:15px; vertical-alignment:center; overflow:elide; }
+component Hint inherits Label { color:#b0b4bd; font-size:14px; }
+component Title inherits Label { font-size:21px; font-weight:700; }
+component Panel inherits Rectangle {
+    background:@linear-gradient(115deg,#15171b,#0d0e11);
+    border-radius:5px; border-width:1px; border-color:#34363c;
+    Rectangle { x:5px;y:8px;width:18px;height:3px;background:#dddddd; }
+}
+component Action inherits Rectangle {
+    in property <string> caption;
+    in property <bool> chosen;
+    in property <bool> available:true;
+    in property <bool> nav;
+    callback act();
+    min-width:36px;min-height:36px;preferred-height:40px;
+    accessible-role:button;accessible-label:caption;accessible-action-default => {if(root.available){root.act();}}
+    border-width:1px;border-radius:5px;
+    border-color:focus.has-focus ? #b9ee78 : chosen ? white : hover.has-hover ? #9399a2 : nav ? transparent : #3b3d42;
+    background:chosen ? (nav ? @linear-gradient(120deg,#383c43,#111216) : #f3f4f6) : hover.has-hover ? #24272c : nav ? transparent : #101114;
+    opacity:available ? 1 : 0.4;
+    Label { x:root.nav ? 16px : 3px;width:parent.width - self.x - 3px;
+        horizontal-alignment: root.nav ? left : center;
+        color:root.chosen && !root.nav ? #0a0b0c : root.nav && !root.chosen ? #c0c5ce : white;
+        text:root.caption;font-weight:root.chosen ? 700 : 500;
+    }
+    focus := FocusScope { enabled:root.available;
+        key-pressed(e)=>{ if(e.text==Key.Return || e.text==" "){root.act();return accept;}return reject;}
+    }
+    hover := TouchArea {enabled:root.available;mouse-cursor:pointer;clicked=>{focus.focus();root.act();}}
+}
+component Fan inherits Panel {
+    in property <image> rotor;
+    in property <string> name;
+    in property <int> rpm;
+    in property <int> temperature;
+    in property <int> load;
+    wheel := Rectangle {
+        width:min(parent.height - 40px, parent.width * 0.42,220px);height:self.width;
+        x:parent.width*0.06;y:(parent.height - self.height)/2;
+        border-radius: self.width/2;border-color:#444850;border-width:1px;background:#050608;
+        Image {source:root.rotor;width:parent.width;height:parent.height;image-fit:contain;}
+        VerticalLayout { alignment:center;spacing:0;
+            Label {text:root.rpm>=0 ? "\{root.rpm}" : "—";font-size:min(24px,wheel.width * 0.13 / 1px * 1px);font-weight:700;horizontal-alignment:center;}
+            Hint {text:"RPM";font-size:11px;horizontal-alignment:center;}
+        }
+    }
+    VerticalLayout {x:parent.width*0.55;width:parent.width*0.38;alignment:center;spacing:6px;
+        Title {text:root.name;}
+        Label {text:root.temperature<0 ? "\u{2014}" : "\{root.temperature} °C";font-size:38px;font-weight:700;}
+        Hint {text:root.load<0 ? "Uso sin datos" : "\{root.load} % de uso";}
+        Rectangle {height:4px;background:#37393e;Rectangle{width:parent.width*max(0,root.load)/100;background:white;}}
+    }
+}
+export component App inherits Window {
+    title:"VictusFanControl 2.0   ·   Alfa 13   ·   Simulación";
+    preferred-width:1180px;preferred-height:748px;min-width:1010px;min-height:660px;
+    background:#060709;default-font-family:"Segoe UI";
+    in-out property <int> page:0;
+    in-out property <int> idle-minutes:0;
+    in-out property <int> quiet:30;
+    in-out property <int> cpu-limit:12;
+    in-out property <int> gpu-limit:10;
+    in-out property <int> disk:20;
+    in-out property <bool> games:true;
+    in-out property <bool> media:true;
+    in property <image> rotor;
+    in-out property <int> subpage:0;
+    in-out property <int> target:0;
+    in-out property <int> deep:10;
+    in property <[int]> limits;
+    in property <string> current-target;
+    callback adjust(int,int,int);
+    in-out property <string> exceptions;
+    in-out property <string> energy-note:"Preferencias locales";
+    in property <string> signal-info:"Detección en pausa";
+    callback energy(string);
+    function pending(){root.energy-note="Cambios sin guardar";}
+    in property <string> idle-info:"Vista previa desactivada";
+    in property <string> source-label:"Esperando sensores";
+    in property <[int]> windows-s:[60,120,180,300];
+    in property <string> timing-note:"";
+    callback timing(int,int);
+    in property <string> service-times:"Servicio sin conexión";
+    in property <bool> can-send:false;
+    in property <bool> can-send-curves:false;
+    in property <string> curve-service-note:"Servicio sin conexión";
+    in property <string> thermal-label:"Esperando datos térmicos";
+    in property <string> host-label:"Servicio sin conectar";
+    in property <[LogRow]> log-rows;
+    in-out property <bool> history:true;
+    in-out property <bool> evidence:false;
+    in property <[string]> observed;
+    in-out property <bool> issues:false;
+    in-out property <int> history-index:0;
+    in property <int> history-count;
+    in property <string> history-note;
+    in property <string> native-label:"Esperando...";
+    in-out property <bool> direct-gpu:false;
+    in property <string> windows-info:"Windows";
+    in property <bool> stalled;
+    in property <[bool]> can-fault;
+    in property <[bool]> pending-check;
+    in property <int> mode;
+    in property <int> phase;
+    in property <string> health;
+    in property <[string]> statuses;
+    in property <[bool]> requested;
+    in property <int> cpu:-1;
+    in property <int> cpu-rpm:-1;
+    in property <int> gpu-rpm:-1;
+    in property <int> cpu-use:-1;
+    in property <int> gpu-use:-1;
+    in property <int> gpu:-1;
+    in property <int> demand;
+    in property <int> manual;
+    in property <int> level;
+    in property <int> base;
+    in property <int> source;
+    in property <bool> ac;
+    in property <int> profile;
+    in property <int> selected;
+    in property <int> xx;
+    in property <int> yy;
+    in property <int> upper;
+    in property <int> lower;
+    in property <int> preview;
+    in property <int> result;
+    in property <[Node]> nodes;
+    in property <[int]> tune;
+    in property <bool> dirty;
+    in property <string> notice;
+    in-out property <bool> advanced:false;
+    in property <[string]> pages:["Inicio","Controles","Curvas","Dispositivos","Diagnóstico","Ajustes","Energía"];
+    in property <[string]> names:["Límites CPU","Frecuencia GPU","cTGP HP","Base externa"];
+    callback command(string,int);
+    callback point(int,int);
+    callback param(int,int);
+    function curve(i:int){root.command("profile",i);root.advanced=false;root.page=2;}
+    VerticalLayout {
+        Rectangle {height:60px;background:#0d0e11;
+            HorizontalLayout {padding-left:22px;padding-right:24px;spacing:14px;alignment:start;
+                Rectangle {width:43px;Path {x:0;y:19px;width:42px;height:22px;fill:white;commands:"M0 0 L10 0 L21 11 L32 0 L42 0 L21 22 Z";}}
+                Title {text:"VictusFanControl";}
+                Hint {text:"  /    2.0   ALFA 16.3";}
+            }
+            Hint {text:root.source-label;horizontal-alignment:right;x:parent.width - 385px;width:360px;}
+        }
+        Rectangle {height:1px;background:#34363c;}
+        HorizontalLayout {
+            Rectangle {width:192px;background:#0a0b0d;
+                VerticalLayout {padding:14px;padding-top:30px;spacing:7px;
+                    for name[i] in root.pages: Action {nav:true;caption:name+(i==2 && root.dirty ? "   •" : "");chosen:root.page==i;height:46px;act=>{root.page=i;}}
+                    Rectangle {}
+                    Hint {text:"HP Victus 15-fa1xxx";horizontal-alignment:center;height:22px;}
+                    Hint {text:"Perfil de prueba";horizontal-alignment:center;height:22px;}
+                }
+            }
+            Rectangle {width:1px;background:#292c30;}
+            VerticalLayout {padding:24px;spacing:15px;
+                HorizontalLayout {height:40px;spacing:16px;
+                    Title {text:root.pages[root.page];font-size:30px;horizontal-stretch:1;}
+                    Hint {text:root.ac ? "Simulado   /   Cargador" : "Simulado   /   Batería";horizontal-alignment:right;}
+                    Label {color:root.phase==0 && !root.stalled ? #b9ef80 : #ffce79;text:root.stalled ? "Motor sin respuesta" : root.health;horizontal-alignment:right;}
+                }
+                if root.page==0: VerticalLayout {spacing:root.phase!=0 || root.mode==1 ? 9px : 16px;
+                    Panel {height:root.phase!=0 || root.mode==1 ? 78px : 91px;
+                        HorizontalLayout {padding:14px;spacing:7px;
+                            VerticalLayout {Title{text:"Modo simulado";} Hint{text:root.phase!=0 ? "Órdenes en pausa" : root.mode==0 ? "Curva del perfil activo" : root.mode==1 ? "Nivel fijo" : "Gestionados por el sistema";}}
+                            for name[i] in ["Automático","Manual","Firmware"]: Action{width:120px;caption:name;chosen:i==root.mode;available:(!root.stalled && root.phase==0) || i==2;act=>{root.command("mode",i);}}
+                        }
+                    }
+                    if root.mode==0 && root.phase==0: Hint {height:20px;text:root.thermal-label;}
+                    if root.phase!=0: Action {caption:"Control en pausa   ·   Ver recuperación  →";height:40px;act=>{root.history=false;root.page=4;}}
+                    if root.mode==1 && root.phase==0: HorizontalLayout {height:40px;spacing:25px;
+                        Label {text:"Nivel manual    \{root.manual} / 54";}
+                        Slider {minimum:10;maximum:54;value:root.manual;changed(s)=>{root.command("manual",round(s));}}
+                    }
+                    HorizontalLayout {spacing:16px;min-height:142px;vertical-stretch:1;
+                        Fan {rotor:root.rotor;name:"CPU";load:root.cpu-use;temperature:root.cpu;rpm:root.cpu-rpm;}
+                        Fan {rotor:root.rotor;name:"GPU";load:root.gpu-use;temperature:root.gpu;rpm:root.gpu-rpm;}
+                    }
+                    Panel {height:root.phase!=0 || root.mode==1 ? 118px : 137px;
+                        VerticalLayout {padding:14px;spacing:8px;
+                            HorizontalLayout {Title{text:"Controles simulados";} Action{caption:"Gestionar  →";width:130px;act=>{root.page=1;}}}
+                            HorizontalLayout {spacing:16px;
+                                for name[i] in root.names: VerticalLayout {Hint {text:name;} Label{text:root.statuses[i];font-weight:600;}}
+                            }
+                        }
+                    }
+                    HorizontalLayout {height:40px;spacing:12px;
+                        Action {caption:"Curva del portátil";act=>{root.curve(root.ac ? 0 : 1);}}
+                        Action {caption:"Curva de la base externa";act=>{root.curve(2);}}
+                    }
+                }
+                if root.page==1: VerticalLayout {spacing:12px;
+                    Hint {text:"Activa cada función por separado. En esta alfa, los cambios solo afectan a la simulación.";}
+                    for name[i] in root.names: Panel {
+                        HorizontalLayout {padding:24px;spacing:14px;
+                            Title {text:name;horizontal-stretch:1;}
+                            Label {text:root.statuses[i];width:195px;color:root.requested[i] ? #b9ef80 : #a6acb5;}
+                            Action {caption:i==3 ? (root.requested[i] ? "Volver a control local" : "Controlar desde PC") : (root.requested[i] ? "Desactivar" : "Activar");width:205px;act=>{root.command("toggle",i);}}
+                        }
+                    }
+                    Action {caption:"Editar curva de la base externa  →";height:42px;act=>{root.curve(2);}}
+                }
+                if root.page==2: VerticalLayout {spacing:12px;
+                    HorizontalLayout {height:41px;spacing:8px;
+                        for name[i] in ["Portátil · AC","Portátil · Batería","Base externa"]: Action {caption:name;chosen:i==root.profile;act=>{root.curve(i);}}
+                    }
+                    if root.profile==2: HorizontalLayout {height:38px;spacing:7px;
+                        for name[i] in ["Temperatura","Demanda","Nivel portátil","Salida fija"]: Action {caption:name;chosen:i==root.source;act=>{root.command("source",i);}}
+                        Action {caption:root.advanced ? "Ver curva" : "Respuesta…";act=>{root.advanced=!root.advanced;}}
+                    }
+                    if root.profile==2 && root.advanced: Panel {
+                        VerticalLayout {padding:21px;spacing:6px;
+                            Title {text:"Respuesta y arranque";}
+                            for name[i] in ["Subida (%/s)","Bajada (%/s)","Filtro (ms)","Histéresis","Confirmar descenso (ms)","Arranque (ms)","Salida de arranque","Salida manual"]: HorizontalLayout {
+                                spacing:12px;Label {text:name;width:210px;}Label {text:"\{root.tune[i]}";width:60px;}
+                                Slider {minimum:i<2 ? 1 : 0;maximum:i<2 ? 100 : i==2 ? 10000 : i==3 ? 30 : i==4 ? 30000 : i==5 ? 3000 : 255;value:root.tune[i];changed(s)=>{root.param(i,round(s));}}
+                            }
+                        }
+                    }
+                    if !root.advanced && root.profile==2 && root.source==3: Panel {
+                        VerticalLayout {padding:30px;spacing:20px;alignment:center;
+                            Title {text:"Salida fija    \{root.base} / 255";}
+                            Hint {text:"La base ignora los puntos mientras la salida sea fija. Se conserva tu curva.";}
+                            Slider {minimum:0;maximum:255;value:root.base;changed(s)=>{root.command("fixed",round(s));}}
+                        }
+                    }
+
+                    if !root.advanced && (root.profile!=2 || root.source!=3): Panel {
+                        HorizontalLayout {padding:22px;spacing:24px;
+                            VerticalLayout {spacing:10px;horizontal-stretch:1;
+                                Title {text:root.profile==2 ? "Salida de la base" : "Nivel de ventilación";}
+                                Hint {text:"\{root.upper}   ·   Arrastra los puntos para ajustar la curva";}
+                                plot := Rectangle {background:#090a0c;vertical-stretch:1;min-height:110px;
+                                    for n in [0,1,2,3,4]:Rectangle{x:n*plot.width/4;width:1px;background:#383b41;}
+                                    for n in [0,1,2,3,4]:Rectangle{y:n*plot.height/4;height:1px;background:#383b41;}
+                                    Rectangle {x:root.preview*plot.width/100;width:1px;background:#b9ef80;}
+                                    for n in root.nodes:Path {x:0;y:0;width:plot.width;height:plot.height;viewbox-width:plot.width/1px;viewbox-height:plot.height/1px;stroke:white;stroke-width:2px;
+                                        MoveTo {x:n.px*plot.width/1px;y:n.py*plot.height/1px;}
+                                        LineTo {x:n.nx*plot.width/1px;y:n.ny*plot.height/1px;}
+                                    }
+                                    for n[i] in root.nodes:Rectangle {width:14px;height:14px;border-radius:7px;x:n.px*plot.width - 7px;y:n.py*plot.height - 7px;background:i==root.selected ? #b9ef80 : white;border-width:2px;border-color:#15171b;}
+                                    TouchArea {x:-8px;y:-8px;width:parent.width + 16px;height:parent.height + 16px;mouse-cursor:crosshair;
+                                        pointer-event(e)=>{if(e.kind==PointerEventKind.down){root.command("nearest",round((self.mouse-x - 8px)/plot.width*100));}}
+                                        moved=>{if(self.pressed){root.point(round((self.mouse-x - 8px)/plot.width*100),round(root.upper - (self.mouse-y - 8px)/plot.height*(root.upper - root.lower)));}}
+                                    }
+                                }
+                                HorizontalLayout {Hint{text:"\{root.lower}";}Hint{text:"Entrada normalizada   ·   0 – 100 %";horizontal-alignment:right;}}
+                                Label {text:"Prueba    \{root.preview} %     →     \{root.result} / \{root.upper}";color:#b9ef80;}
+                                Slider {maximum:100;minimum:0;value:root.preview;changed(s)=>{root.command("preview",round(s));}}
+                            }
+                            VerticalLayout {width:230px;spacing:10px;alignment:center;
+                                HorizontalLayout {spacing:6px;
+                                    Action {caption:"‹";width:42px;available:root.selected>0;act=>{root.command("step",-1);}}
+                                    Label {text:"Punto \{root.selected+1} de \{root.nodes.length}";horizontal-alignment:center;}
+                                    Action {caption:"›";width:42px;available:root.selected+1<root.nodes.length;act=>{root.command("step",1);}}
+                                }
+                                for name[i] in ["Entrada","Salida"]:HorizontalLayout {spacing:6px;
+                                    Action {caption:"−";width:42px;available:i==1 || (root.selected>0 && root.selected+1<root.nodes.length);act=>{root.point(root.xx - (i==0 ? 1 : 0),root.yy - i);}}
+                                    Label {text:name+"   "+(i==0 ? "\{root.xx} %" : "\{root.yy}");horizontal-alignment:center;}
+                                    Action {caption:"+";width:42px;available:i==1 || (root.selected>0 && root.selected+1<root.nodes.length);act=>{root.point(root.xx+(i==0 ? 1 : 0),root.yy+i);}}
+                                }
+                                HorizontalLayout {spacing:8px;
+                                    Action {caption:"Añadir";available:root.nodes.length<16;act=>{root.command("add",0);}}
+                                    Action {caption:"Eliminar";available:root.selected>0 && root.selected+1<root.nodes.length;act=>{root.command("remove",0);}}
+                                }
+                                Action {caption:"Restablecer esta curva";act=>{root.command("reset",0);}}
+                            }
+                        }
+                    }
+                    HorizontalLayout {height:43px;spacing:10px;
+                        Hint {text:root.notice;horizontal-stretch:1;}
+                        Action {caption:"Descartar todo";width:145px;available:root.dirty;act=>{root.command("discard",0);}}
+                        Action {caption:"Guardar perfiles";width:170px;chosen:true;available:root.dirty;act=>{root.command("save",0);}}
+                    }
+                    HorizontalLayout {height:38px;spacing:8px;
+                        Hint {text:root.curve-service-note;horizontal-stretch:1;}
+                        Action {caption:"Enviar curvas al servicio";width:220px;available:root.can-send-curves && !root.dirty;act=>{root.command("send-curves",0);}}
+                    }
+                }
+                if root.page==3: VerticalLayout {spacing:12px;
+                    Panel {VerticalLayout {padding:18px;spacing:8px;alignment:center;
+                       HorizontalLayout {spacing:12px;Title {text:"Sensores";horizontal-stretch:1;}
+                          Action {width:230px;caption:root.direct-gpu ? "Desactivar NVIDIA directa" : "Leer NVIDIA directamente";act=>{root.direct-gpu=!root.direct-gpu;}}
+                       }
+                       Label {text:root.native-label;}
+                       Label {text:root.host-label;}
+                       Hint {text:"NVIDIA directa requiere cargador. Inicio conserva su fuente de datos.";}
+                    }}
+                    Panel {VerticalLayout {padding:16px;spacing:8px;alignment:center;
+                        Title {text:"Base externa    /    ESP32";}
+                        Label {text:"\{root.statuses[3]}   ·   Objetivo simulado   \{root.base} / 255";}
+                        Hint {text:"Objetivo simulado con 58 y 51 \u{00b0}C. La simulación no envía órdenes.";}
+                        Action {caption:"Editar curva de la base";act=>{root.curve(2);}}
+                    }}
+                    Panel {VerticalLayout {padding:16px;alignment:center;spacing:8px;
+                        Title {text:"HyperX Cloud Flight";}
+                        Hint {text:"Lectura de batería y micrófono pendiente de integración.";}
+                    }}
+                }
+                if root.page==4: VerticalLayout {spacing:12px;
+                    HorizontalLayout {height:40px;spacing:10px;
+                        Action {caption:"Historial de incidentes";chosen:root.history && !root.evidence;act=>{root.evidence=false;root.history=true;}}
+                        Action {caption:"Pruebas de recuperación";chosen:!root.history && !root.evidence;act=>{root.evidence=false;root.history=false;}}
+                        Action {caption:"Confirmaciones";chosen:root.evidence;act=>{root.evidence=true;}}
+                    }
+                    if root.evidence: Panel { VerticalLayout {padding:20px;spacing:12px;
+                        Title {text:"Estado observado · Solo lectura";}
+                        Hint {text:"Datos de la versión instalada. Los controles de prueba siguen aislados.";}
+                        for title[i] in root.names: Rectangle {background:#111317;min-height:48px;
+                            HorizontalLayout {padding:12px;spacing:10px;
+                                Label {text:title;width:175px;font-weight:600;}
+                                Label {text:root.observed[i];horizontal-stretch:1;horizontal-alignment:right;}
+                            }
+                        }
+                        Hint {text:"Una solicitud guardada o una conexión TCP no confirman el valor aplicado.";}
+                    }}
+                    if root.history && !root.evidence: VerticalLayout {spacing:12px;
+                        Panel {height:112px;VerticalLayout {padding:14px;spacing:5px;
+                            Label {text:root.host-label;font-weight:700;}
+                            Hint {text:root.thermal-label;}
+                            Hint {text:root.history-note;}
+                        }}
+                        Panel {VerticalLayout {padding:16px;spacing:5px;
+                            HorizontalLayout {height:38px;spacing:8px;
+                              Title {text:"Actividad reciente";horizontal-stretch:1;}
+                              Action {width:94px;caption:"Todo";chosen:!root.issues;act=>{root.issues=false;root.history-index=0;}}
+                              Action {width:144px;caption:"Solo problemas";chosen:root.issues;act=>{root.issues=true;root.history-index=0;}}
+                            }
+                            HorizontalLayout {height:25px;spacing:14px;
+                                Hint {text:"Fecha y hora";width:128px;}
+                                Hint {text:"Origen";width:136px;}
+                                Hint {text:"Diagnóstico";horizontal-stretch:1;}
+                            }
+                            for row in root.log-rows: Rectangle {
+                                min-height:32px;max-height:44px;background:#111317;
+                                HorizontalLayout {spacing:14px;
+                                    Hint {width:128px;text:row.clock;}
+                                    Label {width:136px;text:row.part;}
+                                    Label {horizontal-stretch:1;color:row.severity==2 ? #ffce79 : row.severity==1 ? #b9ef80 : #f5f6f8;text:row.detail;}
+                                }
+                            }
+                            if root.history-count==0: Hint {text:root.issues ? "No hay problemas registrados." : "Todavía no se han registrado incidentes.";horizontal-alignment:center;}
+                            Rectangle {vertical-stretch:1;}
+                            HorizontalLayout {height:38px;spacing:8px;
+                              Hint {horizontal-stretch:1;text:root.history-count==0 ? "0 registros" : "\{root.history-index + 1} – \{min(root.history-count, root.history-index + 6)} de \{root.history-count}  ·  Hora local";}
+                              Action {width:110px;caption:"Anterior";available:root.history-index>0;act=>{root.history-index=max(0,root.history-index - 6);}}
+                              Action {width:110px;caption:"Siguiente";available:root.history-index + 6 < root.history-count;act=>{root.history-index+=6;}}
+                            }
+                        }}
+                    }
+                if !root.history && !root.evidence: VerticalLayout {spacing:14px;
+                    Panel {VerticalLayout {padding:16px;spacing:8px;alignment:center;
+                        Title {text:"Recuperación de los ventiladores";}
+                        Label {text:root.stalled ? "Motor sin respuesta" : root.health;}
+                        Hint {text:"Simula una interrupción, confirma la liberación y aporta tres muestras válidas.";}
+                        HorizontalLayout {spacing:10px;
+                            Action {caption:"Interrumpir";available:root.phase!=1;act=>{root.command("interrupt",0);}}
+                            Action {caption:"Confirmar liberación";available:root.phase==1;act=>{root.command("receipt",0);}}
+                            Action {caption:"Muestra válida";available:root.phase==2;act=>{root.command("sample",1);}}
+                            Action {caption:"Muestra caducada";available:root.phase==2;act=>{root.command("sample",0);}}
+                        }
+                        Action {caption:"Cancelar el retorno a Automático";available:root.phase!=0 && root.mode==0;act=>{root.command("mode",2);}}
+                    }}
+                    Panel {VerticalLayout {padding:16px;spacing:5px;alignment:center;
+                        Hint {text:root.windows-info;}
+                        for name[i] in root.names:HorizontalLayout {spacing:10px;Label{text:name;}Label{text:root.statuses[i];horizontal-alignment:right;}Action{caption:root.pending-check[i] ? "Simular recuperación" : "Simular fallo";width:192px;available:(root.can-fault[i] || (root.pending-check[i] && (i!=2 || (root.phase==0 && root.ac)))) && !root.stalled;act=>{root.command(root.pending-check[i] ? "confirm" : "fault",i);}}}
+                    }}
+                }
+                }
+                if root.page==5: VerticalLayout {spacing:12px;
+                    Panel {height:124px;VerticalLayout {padding:16px;spacing:12px;alignment:center;
+                        HorizontalLayout {height:38px;spacing:10px;
+                            Title {text:"Entorno de prueba";horizontal-stretch:1;}
+                            for name[i] in ["Cargador","Batería"]: Action {width:128px;caption:name;chosen:root.ac==(i==0);act=>{root.command("ac",i);}}
+                        }
+                        HorizontalLayout {spacing:12px;height:34px;
+                            Label {text:"Demanda simulada";width:148px;}
+                            Slider {minimum:0;maximum:100;value:root.demand;changed(s)=>{root.command("demand",round(s));}}
+                            Label {text:"\{root.demand} %";width:54px;horizontal-alignment:right;}
+                        }
+                    }}
+                    Panel {height:280px;VerticalLayout {padding:16px;spacing:6px;
+                        HorizontalLayout {height:36px;Title{text:"Enfriamiento tras la carga";horizontal-stretch:1;}
+                            Action {caption:"Restablecer";width:115px;act=>{root.timing(-1,0);}}
+                        }
+                        Hint {text:"Duración máxima por tramo. Guarda en este usuario antes de enviar al servicio.";}
+                        for name[i] in ["5 a 15 min","15 a 30 min","30 a 60 min","Desde 60 min"]: HorizontalLayout {
+                            height:30px;spacing:14px;
+                            Label {text:name;width:135px;}
+                            Slider {minimum:30;maximum:300;value:root.windows-s[i];changed(s)=>{root.timing(i,round(s/5)*5);}}
+                            Label {text:"\{root.windows-s[i]} s";width:54px;horizontal-alignment:right;}
+                        }
+                        HorizontalLayout {height:38px;spacing:10px;
+                            Hint {text:root.timing-note;horizontal-stretch:1;}
+                            Action {caption:"Deshacer";width:100px;act=>{root.timing(-2,0);}}
+                            Action {caption:"Guardar tiempos";width:155px;chosen:true;act=>{root.timing(-3,0);}}
+                        }
+                    }}
+                    HorizontalLayout {height:38px;spacing:8px;
+                        Hint {text:root.service-times;horizontal-stretch:1;}
+                        Action {caption:"Enviar al servicio";width:156px;available:root.can-send;act=>{root.timing(-4,0);}}
+                        Action {caption:"Energía y reposo  →";width:175px;act=>{root.page=6;}}
+                    }
+                }
+
+                if root.page==6: VerticalLayout {spacing:10px;
+                    Panel {height:83px;
+                        VerticalLayout {padding-left:20px;padding-right:18px;alignment:center;spacing:5px;
+                            HorizontalLayout {spacing:10px;Label {text:root.idle-info;color:#b9ef80;font-size:16px;font-weight:600;horizontal-stretch:1;}Label {text:root.current-target;horizontal-alignment:right;}}
+                            Hint {text:root.signal-info;}
+                        }
+                    }
+                    HorizontalLayout {height:39px;spacing:10px;
+                        for name[i] in ["Reposo inteligente","Umbrales y excepciones","Perfiles de CPU"]:Action {caption:name;chosen:root.subpage==i;act=>{root.subpage=i;}}
+                    }
+                    if root.subpage==0:Panel {
+                        VerticalLayout {padding:19px;spacing:10px;alignment:center;
+                            Label {text:"¿Cuánto tiempo sin usar el equipo?";font-weight:600;}
+                            HorizontalLayout {spacing:7px;
+                                for mins in [0,2,5,10,15]: Action {height:38px;caption:mins==0 ? "Desactivado" : "\{mins} min";chosen:root.idle-minutes==mins;act=>{root.idle-minutes=mins;root.pending();}}
+                            }
+                            Label {text:"Esperar a que la carga se mantenga baja durante";font-weight:600;}
+                            HorizontalLayout {spacing:7px;
+                                for secs in [15,30,60,120]:Action {height:38px;caption:secs<60 ? "\{secs} s" : "\{secs/60} min";chosen:root.quiet==secs;act=>{root.quiet=secs;root.pending();}}
+                            }
+                            Label {text:"Mantener el rendimiento durante";font-weight:600;}
+                            HorizontalLayout {spacing:10px;
+                                Action {height:39px;caption:(root.games ? "✓  " : "")+"Juegos y pantalla completa";chosen:root.games;act=>{root.games=!root.games;root.pending();}}
+                                Action {height:39px;caption:(root.media ? "✓  " : "")+"Audio y llamadas";chosen:root.media;act=>{root.media=!root.media;root.pending();}}
+                            }
+                            Hint {text:"Si un juego en ventana no se detecta, añade su .exe en Excepciones.";}
+                        }
+                    }
+                    if root.subpage==1:Panel {
+                        VerticalLayout {padding:18px;spacing:8px;alignment:center;
+                            Label {text:"Uso máximo para entrar en reposo";font-weight:600;}
+                            HorizontalLayout {spacing:16px;height:32px;
+                                Label {width:112px;text:"CPU  \{root.cpu-limit} %";}
+                                Slider {minimum:3;maximum:40;value:root.cpu-limit;changed(v)=>{root.cpu-limit=round(v);root.pending();}}
+                                Label {width:112px;text:"GPU  \{root.gpu-limit} %";}
+                                Slider {minimum:3;maximum:40;value:root.gpu-limit;changed(v)=>{root.gpu-limit=round(v);root.pending();}}
+                            }
+                            Hint {text:"Se vuelve a Normal por encima del \{root.cpu-limit+8} % de CPU o el \{root.gpu-limit+8} % de GPU.";}
+                            Label {text:"Impedir el reposo cuando el disco alcance";font-weight:600;}
+                            HorizontalLayout {spacing:7px;height:38px;
+                                for n in [0,5,20,50,100]:Action {caption:n==0 ? "Desactivado" : "\{n} MiB/s";chosen:root.disk==n;act=>{root.disk=n;root.pending();}}
+                            }
+                            Label {text:"Programas que deben mantener el rendimiento mientras estén abiertos";font-weight:600;}
+                            Rectangle {height:38px;background:#08090c;border-width:1px;border-color:#818791;border-radius:4px;clip:true;
+                                TextInput {x:10px;width:parent.width - 20px;height:parent.height;single-line:true;text<=>root.exceptions;vertical-alignment:center;color:white;font-size:15px;edited=>{root.pending();}}
+                            }
+                            Hint {text:"Escribe solo nombres separados por comas. Ejemplo   juego.exe, blender.exe";}
+                        }
+                    }
+                    if root.subpage==2:Panel {
+                        VerticalLayout {padding:18px;spacing:8px;alignment:center;
+                            HorizontalLayout {height:38px;spacing:8px;
+                                for name[i] in ["Normal","Reposo","Reposo profundo"]:Action {caption:name;chosen:root.target==i;act=>{root.target=i;}}
+                            }
+                            for key[j] in ["Potencia sostenida · PL1","Potencia breve · PL2","Preferencia de eficiencia"]:HorizontalLayout {
+                                height:35px;spacing:8px;
+                                Label {text:key;width:203px;}
+                                Action {caption:"−";width:36px;act=>{root.adjust(root.target,j,root.limits[root.target*3+j] - 1);}}
+                                Slider {minimum:j==2 ? 0 : 5;maximum:100;value:root.limits[root.target*3+j];changed(v)=>{root.adjust(root.target,j,round(v));}}
+                                Action {caption:"+";width:36px;act=>{root.adjust(root.target,j,root.limits[root.target*3+j] + 1);}}
+                                Label {text:"\{root.limits[root.target*3+j]}"+(j==2 ? " %" : " W");width:62px;horizontal-alignment:right;}
+                            }
+                            Hint {text:"Mayor eficiencia favorece el ahorro. PL1 no puede superar PL2 ni la potencia del perfil anterior.";}
+                            Label {text:"Pasar de Reposo a Reposo profundo tras mantener la carga baja";font-weight:600;}
+                            HorizontalLayout {height:38px;spacing:7px;
+                                for n in [0,5,10,20,30]:Action {caption:n==0 ? "Nunca" : "\{n} min";chosen:root.deep==n;act=>{root.deep=n;root.pending();}}
+                            }
+                        }
+                    }
+                    HorizontalLayout {height:40px;spacing:8px;
+                        Hint {text:root.energy-note;horizontal-stretch:1;}
+                        Action {width:110px;caption:"Revertir";act=>{root.energy("undo");}}
+                        Action {width:130px;caption:"Restablecer";act=>{root.energy("defaults");}}
+                        Action {width:169px;caption:"Guardar y usar";chosen:true;act=>{root.energy("save");}}
+                    }
+                    Hint {height:20px;text:"Vista previa   ·   No cambia el plan de energía, los límites ni la ventilación.";}
+                }
+            }
+        }
+    }
+}

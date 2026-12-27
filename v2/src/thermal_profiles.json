@@ -1,0 +1,116 @@
+{
+  "ac": {
+    "schemaVersion": 1,
+    "cpuTemperatureInfluence": 100,
+    "gpuTemperatureInfluence": 120,
+    "cpuPowerInfluence": 70,
+    "gpuPowerInfluence": 104,
+    "cpuLoadInfluence": 30,
+    "gpuLoadInfluence": 50,
+    "curve": [
+      {
+        "input": 0,
+        "level": 15
+      },
+      {
+        "input": 12,
+        "level": 15
+      },
+      {
+        "input": 15,
+        "level": 20
+      },
+      {
+        "input": 25,
+        "level": 20
+      },
+      {
+        "input": 26,
+        "level": 24
+      },
+      {
+        "input": 40,
+        "level": 24
+      },
+      {
+        "input": 41,
+        "level": 32
+      },
+      {
+        "input": 51,
+        "level": 32
+      },
+      {
+        "input": 52,
+        "level": 42
+      },
+      {
+        "input": 65,
+        "level": 42
+      },
+      {
+        "input": 66,
+        "level": 50
+      },
+      {
+        "input": 80,
+        "level": 50
+      },
+      {
+        "input": 81,
+        "level": 54
+      },
+      {
+        "input": 94,
+        "level": 54
+      },
+      {
+        "input": 100,
+        "level": 54
+      }
+    ]
+  },
+  "battery": {
+    "schemaVersion": 1,
+    "cpuTemperatureInfluence": 100,
+    "gpuTemperatureInfluence": 115,
+    "cpuPowerInfluence": 20,
+    "gpuPowerInfluence": 33,
+    "cpuLoadInfluence": 10,
+    "gpuLoadInfluence": 10,
+    "curve": [
+      {
+        "input": 0,
+        "level": 10
+      },
+      {
+        "input": 8,
+        "level": 10
+      },
+      {
+        "input": 36,
+        "level": 17
+      },
+      {
+        "input": 50,
+        "level": 20
+      },
+      {
+        "input": 60,
+        "level": 24
+      },
+      {
+        "input": 76,
+        "level": 35
+      },
+      {
+        "input": 90,
+        "level": 44
+      },
+      {
+        "input": 100,
+        "level": 50
+      }
+    ]
+  }
+}
